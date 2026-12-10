@@ -1,0 +1,56 @@
+# systemd unit for the Linux half of remote access (things-relay).
+# Install: copy to /etc/systemd/system/, adjust the paths and environment,
+# then `systemctl daemon-reload && systemctl enable --now things-relay`.
+#
+# The two credential files hold hashes, not secrets:
+#   /etc/things-relay/owner-passphrase-hash   from `things-relay hash-passphrase`
+#   /etc/things-relay/agent-token-hash        from `things-relay-token` on the Mac
+# Keep them root-owned, mode 0600; systemd hands them to the service privately.
+
+[Unit]
+Description=Things MCP relay (OAuth edge for Claude; the Mac dials out to it)
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node /opt/things-mcp-server/dist/relay/cli.js serve
+Environment=NODE_ENV=production
+Environment=THINGS_RELAY_PUBLIC_URL=https://things.example.com
+Environment=THINGS_RELAY_LISTEN=127.0.0.1:8787
+# The relay's own tailnet address (tailscale ip -4). Never 0.0.0.0.
+Environment=THINGS_RELAY_AGENT_LISTEN=100.64.0.10:8788
+LoadCredential=owner-passphrase-hash:/etc/things-relay/owner-passphrase-hash
+LoadCredential=agent-token-hash:/etc/things-relay/agent-token-hash
+StateDirectory=things-relay
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -25,7 +25,11 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `README.md` | User-facing setup + tool reference + future architecture diagram |
 | `SECURITY.md` | Threat model, secret handling, redaction rules |
 | `DECISIONS.md` | Why we chose each major design point. **Read before refactoring.** |
-| `src/index.ts` | MCP server entry, stdio transport, tool dispatch, SIGHUP/SIGTERM handlers |
+| `src/index.ts` | MCP server entry, stdio or relay transport, tool dispatch, SIGHUP/SIGTERM handlers |
+| `src/relay-transport.ts` | Mac side of remote access: dials out to the relay and long-polls (D-015) |
+| `src/relay/*.ts` | Linux relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Cross-platform, no Things code |
+| `src/scripts/relay-token.ts` | `things-relay-token` — creates the Mac's agent token in Keychain, prints only its hash |
+| `deploy/` | systemd unit and Caddyfile for the relay, LaunchAgent for the Mac |
 | `src/tools/index.ts` | Tool registry + `executeTool()` wrapper with policy + audit |
 | `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot) |
 | `src/things-url.ts` | URL builders for `things:///` commands, percent encoding |
@@ -84,7 +88,7 @@ These are not preferences — they're load-bearing for the threat model.
 4. **Never bypass `executeTool()`.** Every tool call must pass through it to get policy + audit. New tools register in the `TOOLS` array in `src/tools/index.ts`; don't add side-channel dispatchers.
 5. **Never weaken the capture/reorganize/read tier split.** The token requirement on reorganize tools is the structural guarantee that a runaway capture flow can't escalate to mutating existing data.
 6. **Never set the Keychain item ACL to "allow all apps"** (`-A` flag). Each Keychain item is whitelisted to a specific binary path; that's the access control. Defaults are correct.
-7. **Never use HTTP transport without bearer-token auth.** The HTTP transport (planned, task #17) must require a Keychain-held bearer token even on Tailscale, because Tailscale + auth is defense in depth.
+7. **Never use HTTP transport without bearer-token auth.** Remote access goes through the relay (D-015): the public `/mcp` endpoint requires an OAuth access token bound to the resource, and the Mac's outbound agent link requires its own Keychain-held bearer token even on Tailscale, because Tailscale + auth is defense in depth. Never add an inbound listener on the Mac, never bind the relay's agent listener to anything but a tailnet or loopback address, and never import Things, AppleScript, Keychain or audit code into `src/relay/`.
 
 ## What to ALWAYS do
 
@@ -103,7 +107,7 @@ These are not preferences — they're load-bearing for the threat model.
 - Smoke-test the local flow (in progress)
 - Add four borrowed read tools from hald/things-mcp (trash list, recent items, search_advanced, get_project structure) — design in DECISIONS.md
 - Add contract tests for every tool (schema validation + registry consistency)
-- HTTP transport + bearer auth targeting MCP spec 2026-07-28 (for camper-MBP remote access via Tailscale)
+- Remote access: built as the Linux relay plus outbound Mac transport (D-015); needs deployment and a smoke test from Claude
 - Headless MBP host runbook (camper, Starlink-always-on)
 
 **Phase 2 (future):** the same MCP migrated to a screen-broken MBP in the user's camper, accessed remotely via Tailscale + Starlink. README "Future architecture" section has the topology diagram and migration steps.
@@ -117,7 +121,7 @@ These are not preferences — they're load-bearing for the threat model.
 - Zod for input validation, zod-to-json-schema for MCP advertisement
 - `node:test` via `tsx --test` for unit tests
 - No native deps beyond `better-sqlite3` (with prebuilts for Node 22 on macOS arm64/x64). **Do not add `better-sqlite3-multiple-ciphers` or other SQLCipher wrappers** — we tried, the prebuilds lag and node-gyp build-from-source is fragile. Field-level AES-256-GCM is the working answer.
-- Apple-only. AppleScript, macOS Keychain, `osascript`. Cross-platform is out of scope.
+- Apple-only, except `src/relay/`. AppleScript, macOS Keychain, `osascript`. The relay (D-015) runs on Linux and must stay free of Things, Keychain and audit imports.
 
 ## When stuck
 

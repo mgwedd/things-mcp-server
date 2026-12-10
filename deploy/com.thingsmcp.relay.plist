@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent for the Mac half of remote access: runs things-mcp-server in
+  relay mode, dialling out to the relay's agent listener over the tailnet.
+  It must be a LaunchAgent (per-user, in the GUI session), not a
+  LaunchDaemon: AppleScript to Things and the Keychain need the user session.
+
+  Install: copy to ~/Library/LaunchAgents/, fix the node and repo paths, then
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.thingsmcp.relay.plist
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.thingsmcp.relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/node</string>
+		<string>/Users/YOU/src/things-mcp-server/dist/index.js</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<!-- The relay's tailnet address and agent port. -->
+		<key>THINGS_MCP_RELAY_URL</key>
+		<string>http://100.64.0.10:8788</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/YOU/Library/Logs/things-mcp-relay.log</string>
+</dict>
+</plist>
