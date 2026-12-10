@@ -1,0 +1,194 @@
+/**
+ * RelayClientTransport: the Mac's side of remote access.
+ *
+ * Instead of listening for connections, the Mac dials out to the relay's
+ * agent listener, long-polls for MCP messages and posts responses back. The
+ * Mac opens no inbound port and needs no Funnel. The MCP Server, executeTool(),
+ * policy, the Things token and the audit log are exactly the ones the stdio
+ * transport uses.
+ *
+ * Nothing here logs message contents; only status codes and timings.
+ */
+
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { JSONRPCMessageSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+
+export interface RelayClientOptions {
+  /** Base URL of the relay's agent listener, e.g. http://100.101.102.103:8788 */
+  baseUrl: URL;
+  /** The agent token; the relay holds only its SHA-256. */
+  token: string;
+  pollWaitSec?: number;
+  maxBackoffMs?: number;
+  fetchImpl?: typeof fetch;
+  log?: (line: string) => void;
+}
+
+/** 100.64.0.0/10, the range Tailscale assigns. */
+function isTailnetV4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts as [number, number, number, number];
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+function isLoopback(host: string): boolean {
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
+/** Tailscale's IPv6 range, fd7a:115c:a1e0::/48. */
+function isTailnetV6(host: string): boolean {
+  return /^\[fd7a:115c:a1e0:/i.test(host);
+}
+
+/**
+ * Accept https anywhere, or plain http only to loopback or a tailnet address
+ * (WireGuard already encrypts tailnet traffic). Refuse credentials, query or
+ * fragment in the URL so the token can only travel in a header.
+ */
+export function validateRelayUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("THINGS_MCP_RELAY_URL is not a URL");
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("THINGS_MCP_RELAY_URL must not contain credentials, a query or a fragment");
+  }
+  if (url.protocol === "https:") return url;
+  if (url.protocol === "http:" && (isLoopback(url.hostname) || isTailnetV4(url.hostname) || isTailnetV6(url.hostname))) {
+    return url;
+  }
+  throw new Error("THINGS_MCP_RELAY_URL must be https, or http to a loopback or tailnet (100.64.0.0/10) address");
+}
+
+export class RelayClientTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: <T extends JSONRPCMessage>(message: T) => void;
+
+  private readonly baseUrl: URL;
+  private readonly token: string;
+  private readonly pollWaitSec: number;
+  private readonly maxBackoffMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly log: (line: string) => void;
+  private readonly abort = new AbortController();
+  private running = false;
+  private loop: Promise<void> | undefined;
+
+  constructor(opts: RelayClientOptions) {
+    this.baseUrl = opts.baseUrl;
+    this.token = opts.token;
+    this.pollWaitSec = opts.pollWaitSec ?? 25;
+    this.maxBackoffMs = opts.maxBackoffMs ?? 60_000;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.log = opts.log ?? ((line) => process.stderr.write(`things-mcp relay: ${line}\n`));
+  }
+
+  async start(): Promise<void> {
+    if (this.running) throw new Error("RelayClientTransport already started");
+    this.running = true;
+    this.loop = this.pollLoop();
+  }
+
+  async send(message: JSONRPCMessage): Promise<void> {
+    const url = new URL("agent/deliver", this.endpointBase());
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await this.fetchImpl(url, {
+          method: "POST",
+          headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+          body: JSON.stringify([message]),
+          signal: this.abort.signal,
+        });
+        if (res.ok) return;
+        lastError = new Error(`deliver returned HTTP ${res.status}`);
+        if (res.status === 401 || res.status === 413) break;
+      } catch (err) {
+        lastError = err;
+        if (this.abort.signal.aborted) break;
+      }
+      await this.sleep(250 * 2 ** attempt);
+    }
+    const error = lastError instanceof Error ? lastError : new Error("deliver failed");
+    this.onerror?.(error);
+    throw error;
+  }
+
+  async close(): Promise<void> {
+    if (!this.running) return;
+    this.running = false;
+    this.abort.abort();
+    await this.loop?.catch(() => undefined);
+    this.onclose?.();
+  }
+
+  private endpointBase(): URL {
+    // Treat the configured URL as a directory so "agent/poll" appends to it.
+    const base = new URL(this.baseUrl.href);
+    if (!base.pathname.endsWith("/")) base.pathname += "/";
+    return base;
+  }
+
+  private async pollLoop(): Promise<void> {
+    let backoff = 0;
+    let wasConnected = false;
+    while (this.running) {
+      try {
+        const url = new URL("agent/poll", this.endpointBase());
+        url.searchParams.set("wait", String(this.pollWaitSec));
+        const res = await this.fetchImpl(url, {
+          headers: { authorization: `Bearer ${this.token}` },
+          signal: this.abort.signal,
+        });
+        if (res.status === 204) {
+          if (!wasConnected) this.log("connected");
+          wasConnected = true;
+          backoff = 0;
+          continue;
+        }
+        if (res.status !== 200) {
+          throw new Error(`poll returned HTTP ${res.status}${res.status === 401 ? " (agent token rejected)" : ""}`);
+        }
+        if (!wasConnected) this.log("connected");
+        wasConnected = true;
+        backoff = 0;
+        const body: unknown = await res.json();
+        const items = Array.isArray(body) ? body : [body];
+        for (const item of items) {
+          const parsed = JSONRPCMessageSchema.safeParse(item);
+          if (!parsed.success) {
+            this.onerror?.(new Error("relay sent a message that is not JSON-RPC; ignored"));
+            continue;
+          }
+          this.onmessage?.(parsed.data);
+        }
+      } catch (err) {
+        if (!this.running) break;
+        if (wasConnected) this.log("disconnected; retrying");
+        wasConnected = false;
+        this.onerror?.(err instanceof Error ? err : new Error(String(err)));
+        backoff = Math.min(this.maxBackoffMs, backoff === 0 ? 1000 : backoff * 2);
+        await this.sleep(backoff / 2 + Math.random() * (backoff / 2));
+      }
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.abort.signal.aborted) return resolve();
+      const t = setTimeout(resolve, ms);
+      this.abort.signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+  }
+}

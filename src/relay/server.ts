@@ -1,0 +1,225 @@
+/**
+ * The relay's two HTTP surfaces.
+ *
+ * publicApp (behind Caddy, reachable from the internet):
+ *   /.well-known/*, /register, /authorize, /token, /revoke   SDK OAuth router
+ *   POST /consent                                            owner passphrase form
+ *   POST /mcp                                                MCP Streamable HTTP, bearer required
+ *
+ * agentApp (bound to the relay's tailnet address only, for the Mac):
+ *   GET  /agent/poll?wait=25    long-poll for queued MCP messages
+ *   POST /agent/deliver         the Mac's responses
+ *
+ * The relay holds no Things credential and runs no tool. It forwards MCP
+ * messages to the Mac, where policy, the Keychain token and the encrypted
+ * audit log stay.
+ */
+
+import express, { type NextFunction, type Request, type Response } from "express";
+
+import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
+import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+
+import { RELAY_SCOPE, type RelayConfig } from "./config.js";
+import { setConsentHeaders } from "./consent.js";
+import { safeEqual, sha256 } from "./crypto.js";
+import { AgentHub } from "./hub.js";
+import { RelayOAuthProvider } from "./oauth.js";
+import type { StateStore } from "./store.js";
+
+export const MAX_POLL_WAIT_SEC = 30;
+
+export interface Relay {
+  publicApp: express.Express;
+  agentApp: express.Express;
+  hub: AgentHub;
+  provider: RelayOAuthProvider;
+  close(): void;
+}
+
+export interface CreateRelayOptions {
+  store: StateStore;
+  now?: () => number;
+  /** Rate limits are on by default; tests that run many flows may relax them. */
+  disableRateLimit?: boolean;
+}
+
+function log(line: string): void {
+  process.stderr.write(`things-relay: ${line}\n`);
+}
+
+function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "no-store");
+  next();
+}
+
+export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Relay {
+  const hub = new AgentHub({
+    requestTimeoutMs: config.requestTimeoutMs,
+    ...(opts.now ? { now: opts.now } : {}),
+  });
+  const provider = new RelayOAuthProvider({
+    publicUrl: config.publicUrl,
+    resourceUrl: config.resourceUrl,
+    redirectUris: config.redirectUris,
+    ownerPassphraseHash: config.ownerPassphraseHash,
+    accessTokenTtlSec: config.accessTokenTtlSec,
+    refreshTokenTtlSec: config.refreshTokenTtlSec,
+    maxClients: config.maxClients,
+    store: opts.store,
+    ...(opts.now ? { now: opts.now } : {}),
+  });
+
+  // ------------------------------------------------------------ public ---
+  const publicApp = express();
+  publicApp.disable("x-powered-by");
+  // Caddy terminates TLS on the same host; trust only a loopback proxy so
+  // rate limits key on the real client address and nobody can spoof it.
+  publicApp.set("trust proxy", "loopback");
+  publicApp.use(hostHeaderValidation([config.publicUrl.hostname]));
+  publicApp.use(securityHeaders);
+
+  const rateLimit = opts.disableRateLimit ? { rateLimit: false as const } : {};
+  publicApp.use(
+    mcpAuthRouter({
+      provider,
+      issuerUrl: config.publicUrl,
+      baseUrl: config.publicUrl,
+      resourceServerUrl: config.resourceUrl,
+      scopesSupported: [RELAY_SCOPE],
+      resourceName: "Things (via relay)",
+      authorizationOptions: { ...rateLimit },
+      tokenOptions: { ...rateLimit },
+      revocationOptions: { ...rateLimit },
+      clientRegistrationOptions: { ...rateLimit },
+    }),
+  );
+
+  publicApp.post("/consent", express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+    setConsentHeaders(res, config.redirectUris);
+    // The pending id is an unguessable single-use value in the form; a
+    // cross-site POST is refused outright as a second layer.
+    const origin = req.get("origin");
+    if (origin !== undefined && origin !== config.publicUrl.origin) {
+      res.status(403).type("text").send("Cross-site request refused.");
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const pendingId = typeof body.pending === "string" ? body.pending : "";
+    const passphrase = typeof body.passphrase === "string" ? body.passphrase : "";
+    const allow = body.decision === "allow";
+    try {
+      const outcome = await provider.completeConsent(pendingId, passphrase, allow);
+      if (outcome.kind === "redirect") {
+        log(allow ? "consent granted" : "consent denied");
+        res.redirect(302, outcome.location);
+      } else if (outcome.kind === "page") {
+        if (outcome.status === 401) log("consent: wrong passphrase");
+        if (outcome.status === 429) log("consent: locked out or busy");
+        res.status(outcome.status).type("html").send(outcome.html);
+      } else {
+        res.status(outcome.status).type("text").send(outcome.message);
+      }
+    } catch (err) {
+      log(`consent error: ${err instanceof Error ? err.message : "unknown"}`);
+      res.status(500).type("text").send("Something went wrong.");
+    }
+  });
+
+  const bearer = requireBearerAuth({
+    verifier: provider,
+    requiredScopes: [RELAY_SCOPE],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(config.resourceUrl),
+  });
+
+  publicApp.post("/mcp", bearer, express.json({ limit: "1mb" }), async (req, res) => {
+    // Stateless Streamable HTTP: one transport per POST, JSON responses only.
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    transport.onmessage = (message: JSONRPCMessage) => {
+      void hub
+        .forward(message)
+        .then((reply) => (reply ? transport.send(reply) : undefined))
+        .catch((err: unknown) => log(`forward failed: ${err instanceof Error ? err.message : "unknown"}`));
+    };
+    transport.onerror = (err) => log(`mcp transport: ${err.message}`);
+    res.on("close", () => {
+      void transport.close();
+    });
+    try {
+      await transport.start();
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      log(`mcp request failed: ${err instanceof Error ? err.message : "unknown"}`);
+      if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error" } });
+    }
+  });
+
+  // Stateless: no standalone SSE stream and no sessions to delete.
+  publicApp.all("/mcp", (_req, res) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Method not allowed" } });
+  });
+
+  publicApp.use((_req, res) => {
+    res.status(404).type("text").send("Not found");
+  });
+
+  // ------------------------------------------------------------- agent ---
+  const agentApp = express();
+  agentApp.disable("x-powered-by");
+  agentApp.use(securityHeaders);
+  agentApp.use((req, res, next) => {
+    const header = req.get("authorization") ?? "";
+    const m = /^Bearer (\S+)$/.exec(header);
+    if (!m || !m[1] || !safeEqual(sha256(m[1]), config.agentTokenHash)) {
+      log("agent: rejected unauthenticated request");
+      res.status(401).json({ error: "unauthorized" });
+      return;
+    }
+    next();
+  });
+
+  agentApp.get("/agent/poll", async (req, res) => {
+    const requested = Number(req.query.wait ?? 25);
+    const waitSec = Number.isFinite(requested) ? Math.min(Math.max(requested, 0), MAX_POLL_WAIT_SEC) : 25;
+    const abort = new AbortController();
+    res.on("close", () => abort.abort());
+    const messages = await hub.poll(waitSec * 1000, abort.signal);
+    if (res.writableEnded || res.destroyed) {
+      hub.requeue(messages);
+      return;
+    }
+    if (messages.length === 0) {
+      res.status(204).end();
+    } else {
+      res.status(200).json(messages);
+    }
+  });
+
+  agentApp.post("/agent/deliver", express.json({ limit: "4mb" }), (req, res) => {
+    const body: unknown = req.body;
+    const messages = Array.isArray(body) ? body : [body];
+    hub.deliver(messages);
+    res.status(204).end();
+  });
+
+  agentApp.use((_req, res) => {
+    res.status(404).json({ error: "not found" });
+  });
+
+  return {
+    publicApp,
+    agentApp,
+    hub,
+    provider,
+    close: () => hub.close(),
+  };
+}
