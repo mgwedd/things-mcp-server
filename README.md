@@ -194,6 +194,37 @@ Restart Cowork / Claude Desktop. The tools should appear under `things` in `/mcp
 
 The first time a read tool runs, macOS will ask whether to allow this process to control Things. Grant it. You can later review/revoke in *System Settings → Privacy & Security → Automation*.
 
+### 5. Optional: remote access from Claude (Linux relay)
+
+This lets Claude (web, phone or desktop) use Things as a custom connector. The internet-facing part runs on a Linux host. The Mac dials out to it over Tailscale and opens no port. See D-015 in `DECISIONS.md` and "Remote access" in `SECURITY.md`.
+
+**On the Linux host** (Tailscale installed and up, a DNS name pointing at it, Caddy installed):
+
+```sh
+git clone https://github.com/mgwedd/things-mcp-server /opt/things-mcp-server
+cd /opt/things-mcp-server && npm ci && npm run build
+sudo install -d -m 0700 /etc/things-relay
+node dist/relay/cli.js hash-passphrase | sudo tee /etc/things-relay/owner-passphrase-hash >/dev/null
+sudo chmod 0600 /etc/things-relay/owner-passphrase-hash
+```
+
+Install `deploy/Caddyfile` with your hostname. Install `deploy/things-relay.service` with your hostname and the host's tailnet address (`tailscale ip -4`) in `THINGS_RELAY_AGENT_LISTEN`. Do not start it yet.
+
+**On the Mac:**
+
+```sh
+npm run build
+node dist/scripts/relay-token.js     # stores the token in Keychain, prints only its SHA-256
+```
+
+Put the printed hash in `/etc/things-relay/agent-token-hash` on the relay (mode 0600). Then start the relay with `sudo systemctl enable --now things-relay`.
+
+Install `deploy/com.thingsmcp.relay.plist` as a LaunchAgent, with your paths and the relay's tailnet address. The first run asks for Keychain access to `relay-agent-token`: choose Always Allow.
+
+**In Claude:** add a custom connector with the URL `https://<your-relay-host>/mcp`. Claude opens the relay's consent page. Enter the passphrase and choose Allow.
+
+Tailscale ACLs are worth adding: only the Mac's node may reach the relay on its agent port. Nothing needs Tailscale Funnel.
+
 ## Tools
 
 **Capture (no token):**

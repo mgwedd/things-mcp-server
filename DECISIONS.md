@@ -6,6 +6,34 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-015 — Remote access through a Linux relay the Mac dials out to
+
+**Context.** The owner wants Claude (claude.ai, the phone app, Claude Duet) to reach Things as a custom connector. A custom connector needs a public HTTPS URL and an OAuth sign-in Claude accepts (dynamic client registration, PKCE, refresh). Things itself can only be driven from a Mac (D-008, D-014), and the owner wants the internet-facing part on Linux with the Mac opening no inbound port. Task #17 planned "HTTP transport + bearer auth" on the Mac behind Tailscale; that alone can't serve Claude's connector, which lives outside the tailnet and only speaks OAuth.
+
+**Decision.** Split the server:
+
+- **Linux relay (`src/relay/`, `things-relay`).** Public HTTPS (Caddy in front, relay on loopback). It is an OAuth 2.1 authorization server built on the MCP SDK's router: registration only for allowlisted redirect URIs (Claude's callback), owner passphrase on the consent page (scrypt, lockout), opaque tokens stored as SHA-256, 1-hour access tokens in memory, 30-day rotating refresh tokens with reuse detection, every token bound to the relay's `/mcp` resource. `/mcp` is stateless Streamable HTTP. The relay holds no Things credential, runs no tool and writes no audit row.
+- **Mac (`RelayClientTransport`).** `things-mcp` with `THINGS_MCP_RELAY_URL` set dials out to the relay's agent listener, which binds to the relay's tailnet address only, and long-polls for MCP messages. It authenticates with a 256-bit agent token from Keychain (`relay-agent-token`); the relay keeps only its SHA-256. The same `Server`, `executeTool()`, policy, Things token and encrypted audit log serve both stdio and relay mode.
+
+**Alternatives.**
+
+- *HTTP transport on the Mac plus Tailscale Funnel.* Simplest, but puts an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session, and Funnel is a public ingress into the Mac.
+- *HTTP transport on the Mac, tailnet only, bearer token (the original #17).* Good for a client on the tailnet, but Claude's connector is not on it.
+- *A hosted relay or a third-party tunnel.* Puts tool traffic through someone else's server.
+- *Things Cloud API on Linux.* Rejected in D-014.
+
+**Consequences.**
+
+- Pro: the Mac opens no port, needs no Funnel, and keeps every secret it had. A compromised relay can call the tools the Mac's policy allows while it holds the agent link, but cannot read the Things token, the audit key or the Keychain.
+- Pro: CLAUDE.md rule 7 holds and is stronger: the public HTTP surface requires an OAuth bearer bound to the resource, and the agent link requires its own Keychain-held bearer even on the tailnet.
+- Con: the relay sees tool arguments and results in plaintext in memory while forwarding them. It never logs or stores them, but it is one more host to patch and trust.
+- Con: one more moving part. When the Mac is offline, tool calls fail fast with "Things host is not connected".
+- Con: the relay is Linux and Node, outside the "Apple-only" convention. Only `src/relay/` is cross-platform; it imports no Things, AppleScript, Keychain or audit code.
+- Con: refresh tokens and registered clients persist in a 0600 JSON file under the relay's state directory. Deleting it revokes everything.
+- Policy is unchanged: remote callers get exactly the tools `policy.yaml` allows. A stricter remote policy is a follow-up if wanted.
+
+---
+
 ## D-014 — URL scheme + AppleScript, not the reverse-engineered Things Cloud API
 
 **Context.** Discovered `arthursoares/things-cloud-sdk` (Go SDK for the reverse-engineered Things Cloud sync protocol) and `wbopan/things-cloud-mcp` (MCP server built on it, public hosted endpoint at `thingscloudmcp.com`). Both bypass the local Mac entirely — direct HTTPS to Things' sync servers, no AppleScript, no URL scheme, no macOS dependency. Tempting for Phase 2 because it would let Pepper run on a Linux VPS instead of requiring the camper MBP.
