@@ -178,6 +178,30 @@ else
     --disk "$VM_DISK" ${VM_TYPE[@]+"${VM_TYPE[@]}"} --mount none --activate=false
 fi
 
+say "installing the LaunchAgent that keeps the VM running"
+COLIMA_PLIST="$HOME/Library/LaunchAgents/$COLIMA_LABEL.plist"
+run mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+colima_xml="$(sed -e "s|@WATCHDOG@|$HERE/relay-watchdog.sh|g" -e "s|@PATH@|$AGENT_PATH|g" -e "s|@HOME@|$HOME|g" \
+  "$HERE/$COLIMA_LABEL.plist")"
+if [[ "$DRY_RUN" == "1" ]]; then
+  printf '+ write %s\n' "$COLIMA_PLIST" >&2
+  printf '+ reload LaunchAgent %s from %s\n' "$COLIMA_LABEL" "$COLIMA_PLIST" >&2
+else
+  printf '%s\n' "$colima_xml" >"$COLIMA_PLIST"
+  chmod 644 "$COLIMA_PLIST"
+  # The agent only watches the VM, so reloading it leaves a running VM alone.
+  # Replacing the older agent, which ran colima in the foreground, can stop
+  # the VM; the new one starts it again at once, so wait for that.
+  reload_launch_agent "gui/$(id -u)" "$COLIMA_LABEL" "$COLIMA_PLIST" \
+    || die "could not load the LaunchAgent that keeps the VM running"
+  up=0
+  for _ in $(seq 1 90); do
+    if "$COLIMA" status "$COLIMA_PROFILE" >/dev/null 2>&1; then up=1; break; fi
+    sleep 2
+  done
+  [[ "$up" == "1" ]] || die "the $COLIMA_PROFILE VM is not running; see ~/Library/Logs/things-relay-colima.log"
+fi
+
 if [[ "$DRY_RUN" == "1" ]] && ! "$COLIMA" status "$COLIMA_PROFILE" >/dev/null 2>&1; then
   DOCKER_HOST="unix://$HOME/.colima/$COLIMA_PROFILE/docker.sock"
 else
@@ -197,23 +221,6 @@ else
   COMPOSE_CMD=("$(command -v docker-compose || echo docker-compose)")
 fi
 
-say "installing the LaunchAgent that starts the VM at login"
-COLIMA_PLIST="$HOME/Library/LaunchAgents/$COLIMA_LABEL.plist"
-run mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-colima_xml="$(sed -e "s|@COLIMA@|$COLIMA|g" -e "s|@PATH@|$AGENT_PATH|g" -e "s|@HOME@|$HOME|g" \
-  "$HERE/$COLIMA_LABEL.plist")"
-if [[ "$DRY_RUN" == "1" ]]; then
-  printf '+ write %s\n' "$COLIMA_PLIST" >&2
-else
-  printf '%s\n' "$colima_xml" >"$COLIMA_PLIST"
-  chmod 644 "$COLIMA_PLIST"
-fi
-# Booting a loaded agent out would stop the VM, so a changed file takes
-# effect at the next login instead. Loading it now finds the VM running and
-# exits at once.
-if ! launchctl print "gui/$(id -u)/$COLIMA_LABEL" >/dev/null 2>&1; then
-  run launchctl bootstrap "gui/$(id -u)" "$COLIMA_PLIST"
-fi
 
 TAILSCALE="$(command -v tailscale || true)"
 if [[ -z "$TAILSCALE" && -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then
@@ -411,12 +418,14 @@ EOF
 fi
 cat >&2 <<EOF
 
-The VM and the relay start again by themselves at login.
+The VM and the relay start again by themselves at login, and the VM is
+started again within a minute if it stops.
 
 Funnel status:            ${TAILSCALE:-tailscale} funnel status
 Turn public access off:   ${TAILSCALE:-tailscale} funnel --https=443 off
+Is it all running:        deploy/macos/relay-status.sh
 Relay log:                deploy/macos/relay-logs.sh
 things-mcp log:           ~/Library/Logs/things-mcp-relay.log
-VM log:                   ~/Library/Logs/things-relay-colima.log
+VM restarts and why:      ~/Library/Logs/things-relay-colima.log
 Remove everything:        deploy/macos/uninstall-relay.sh --purge
 EOF

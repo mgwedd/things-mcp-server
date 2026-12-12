@@ -1,18 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  LaunchAgent that starts the relay's Colima VM at login (DECISIONS.md D-016).
-  It runs only the things-relay profile, never Colima's default one, so it
-  does not touch any other Colima VM on this Mac. The VM keeps the size and
-  mounts install-relay.sh created it with; the relay container inside it
-  comes back on its own (restart: unless-stopped).
+  LaunchAgent that keeps the relay's Colima VM running (DECISIONS.md D-016).
+  It runs relay-watchdog.sh at login and every 60 seconds; launchd also runs
+  a missed interval when the Mac wakes. The script starts the things-relay VM
+  when it has stopped, and logs when and why, and does nothing while the VM
+  is up. It never touches Colima's default VM or any other profile.
 
-  colima start, with its foreground flag, stays running and stops the VM when launchd
-  stops it, so logging out or booting the agent out shuts the VM down
-  cleanly. If the VM is already running, colima start exits 0 at once, and
-  KeepAlive leaves it alone; it restarts colima only after a failed start.
+  An earlier version ran colima start with its foreground flag, and KeepAlive only on
+  a failed exit. The installer had already started the VM, so that start
+  found it running, exited 0, and nothing watched the VM afterwards; when it
+  stopped, it stayed stopped.
 
-  install-relay.sh fills in @COLIMA@, @PATH@ and @HOME@ and installs this as
+  AbandonProcessGroup lets the VM's own processes outlive the short script
+  run that started them.
+
+  install-relay.sh fills in @WATCHDOG@, @PATH@ and @HOME@ and installs this as
   ~/Library/LaunchAgents/com.thingsmcp.colima.plist.
 -->
 <plist version="1.0">
@@ -21,10 +24,8 @@
 	<string>com.thingsmcp.colima</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@COLIMA@</string>
-		<string>start</string>
-		<string>things-relay</string>
-		<string>--foreground</string>
+		<string>/bin/bash</string>
+		<string>@WATCHDOG@</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -35,15 +36,10 @@
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>ThrottleInterval</key>
-	<integer>30</integer>
-	<key>ProcessType</key>
-	<string>Background</string>
+	<key>StartInterval</key>
+	<integer>60</integer>
+	<key>AbandonProcessGroup</key>
+	<true/>
 	<key>StandardOutPath</key>
 	<string>@HOME@/Library/Logs/things-relay-colima.log</string>
 	<key>StandardErrorPath</key>

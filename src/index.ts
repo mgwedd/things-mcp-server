@@ -20,13 +20,12 @@ import {
   ListToolsRequestSchema,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { closeAuditDb } from "./audit.js";
 import { clearSecretCache, getRelayAgentToken } from "./keychain.js";
-import { reloadPolicy } from "./policy.js";
+import { getToolPolicy, reloadPolicy } from "./policy.js";
 import { RelayClientTransport, validateRelayUrl } from "./relay-transport.js";
-import { executeTool, TOOLS } from "./tools/index.js";
+import { executeTool, toolAdvertisement, TOOLS } from "./tools/index.js";
 
 const server = new Server(
   {
@@ -41,15 +40,7 @@ const server = new Server(
 );
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const tools: Tool[] = TOOLS.map((t) => ({
-    name: t.name,
-    description:
-      t.description +
-      (t.requiresToken
-        ? " [Reorganize tool: requires Things URL auth-token from Keychain.]"
-        : ""),
-    inputSchema: zodToJsonSchema(t.inputSchema, { $refStrategy: "none" }) as Tool["inputSchema"],
-  }));
+  const tools: Tool[] = TOOLS.map((t) => toolAdvertisement(t, getToolPolicy(t.name).decision));
   return { tools };
 });
 
