@@ -73,7 +73,7 @@ tools:
     rate_limit: 30/hour
 ```
 
-Decisions are `allow`, `dry-run`, `deny` and `confirm`. With `confirm`, a dialog on the Mac says what the call will change and waits for you to click Allow; Deny is the default, and no answer in 25 seconds counts as Deny, so nothing destructive runs while you are away. Destructive tools ship as `confirm`, and `empty_trash` as `deny`. Reload with `kill -HUP $(pgrep -f things-mcp-server)`.
+Decisions are `allow`, `dry-run`, `deny` and `confirm`. With `confirm`, a dialog on the Mac says what the call will change and waits for you to click Allow; Deny is the default, and no answer in 25 seconds counts as Deny, so nothing destructive runs while you are away. Destructive tools ship as `confirm`, and `empty_trash` as `deny`. Reload with `kill -HUP $(pgrep -f things-mcp-server)`. A reload tells connected clients that the tool list changed (`notifications/tools/list_changed`), so a relay or client that honours it lists the tools again and sees which are turned off.
 
 ## Audit log
 

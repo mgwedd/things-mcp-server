@@ -26,7 +26,8 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `docs/remote-access.md` | Relay setup, Linux host or Mac-only with Tailscale Funnel |
 | `SECURITY.md` | Threat model, secret handling, redaction rules |
 | `DECISIONS.md` | Why we chose each major design point. **Read before refactoring.** |
-| `src/index.ts` | MCP server entry, stdio or relay transport, tool dispatch, SIGHUP/SIGTERM handlers |
+| `src/index.ts` | Process entry: stdio or relay transport, SIGHUP/SIGTERM handlers |
+| `src/server.ts` | The MCP server: tools/list, tool dispatch through `executeTool()`, policy reload that sends `notifications/tools/list_changed` |
 | `src/relay-transport.ts` | Mac side of remote access: dials out to the relay and long-polls (D-015) |
 | `src/relay/*.ts` | The relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Runs on Linux or on the Mac as its own user. Cross-platform, no Things code |
 | `src/scripts/relay-token.ts` | `things-relay-token` — creates the Mac's agent token in Keychain, prints only its hash |

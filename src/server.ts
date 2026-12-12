@@ -1,0 +1,90 @@
+/**
+ * The MCP server itself: tool listing, tool calls and policy reloads.
+ *
+ * Kept apart from src/index.ts, which picks a transport and starts the
+ * process, so tests can drive the server over an in-memory transport.
+ * Every call passes through executeTool(), which applies policy and writes an
+ * audit row.
+ */
+
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type Tool,
+} from "@modelcontextprotocol/sdk/types.js";
+
+import { getToolPolicy, reloadPolicy } from "./policy.js";
+import { executeTool, toolAdvertisement, TOOLS } from "./tools/index.js";
+
+export function createServer(): Server {
+  const server = new Server(
+    {
+      name: "things-mcp-server",
+      version: "0.1.0",
+    },
+    {
+      capabilities: {
+        // A policy reload can change what tools/list says, so clients are
+        // told when it changes (reloadPolicyFor).
+        tools: { listChanged: true },
+      },
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools: Tool[] = TOOLS.map((t) => toolAdvertisement(t, getToolPolicy(t.name).decision));
+    return { tools };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
+    const result = await executeTool(name, args ?? {});
+
+    if (!result.ok) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `Error: ${result.error ?? "unknown error"} (policy: ${result.policyDecision})`,
+          },
+        ],
+      };
+    }
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(result.data, null, 2),
+        },
+      ],
+    };
+  });
+
+  return server;
+}
+
+/**
+ * Reload the policy file (on SIGHUP). A reload can turn tools off or back on,
+ * which changes what tools/list says about them, so connected clients are
+ * sent notifications/tools/list_changed. A failed reload keeps the old policy,
+ * sends nothing and throws.
+ *
+ * The new policy applies even when the notice can't be sent (the relay is
+ * down, say): the result says so, and a gateway lists the tools again when
+ * this server reconnects.
+ */
+export async function reloadPolicyFor(
+  server: Server,
+  reload: () => unknown = reloadPolicy,
+): Promise<{ announced: true } | { announced: false; error: string }> {
+  reload();
+  try {
+    await server.sendToolListChanged();
+    return { announced: true };
+  } catch (err) {
+    return { announced: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
