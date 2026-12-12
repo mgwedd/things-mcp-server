@@ -22,7 +22,7 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>THINGS_MCP_RELAY_URL</key>
-		<string>http://127.0.0.1:8788</string>
+		<string>http://127.0.0.1:@AGENT_PORT@</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

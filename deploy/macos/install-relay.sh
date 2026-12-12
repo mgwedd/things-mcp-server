@@ -19,7 +19,7 @@
 #
 # What it does:
 #   1. starts a Colima VM just for the relay (profile things-relay: 1 CPU,
-#      1 GiB of memory, 10 GiB of disk, no folders from your Mac shared into
+#      512 MiB of memory, 10 GiB of disk, no folders from your Mac shared into
 #      it, your Docker context left as it was), and a LaunchAgent that starts
 #      it again at login;
 #   2. builds the relay image from this checkout (no install scripts run);
@@ -43,8 +43,12 @@
 
 set -euo pipefail
 
-PUBLIC_PORT=8787
-AGENT_PORT=8788
+# Host ports (127.0.0.1 only), unusual on purpose so they rarely clash. Override
+# with RELAY_PUBLIC_PORT / RELAY_AGENT_PORT in the environment. The relay
+# listens on 8787 and 8788 inside its container; those never touch the Mac.
+PUBLIC_PORT="${RELAY_PUBLIC_PORT:-27481}"
+AGENT_PORT="${RELAY_AGENT_PORT:-23917}"
+export RELAY_PUBLIC_PORT="$PUBLIC_PORT" RELAY_AGENT_PORT="$AGENT_PORT"
 AGENT_LABEL="com.thingsmcp.relay"
 KEYCHAIN_SERVICE="com.thingsmcp"
 KEYCHAIN_ACCOUNT="relay-agent-token"
@@ -56,7 +60,7 @@ COLIMA_LABEL="com.thingsmcp.colima"
 # The relay needs about 30 MiB; the VM's own Linux and Docker need the rest.
 # Colima's defaults are 2 CPUs, 2 GiB and 100 GiB.
 VM_CPUS=1
-VM_MEMORY=1
+VM_MEMORY=0.5
 VM_DISK=10
 # Anthropic's outbound ranges for MCP tool calls, from
 # https://platform.claude.com/docs/en/api/ip-addresses
@@ -321,7 +325,7 @@ run "${COMPOSE_CMD[@]}" -f "$COMPOSE" up -d --force-recreate
 
 say "installing the things-mcp LaunchAgent (dials the container on 127.0.0.1)"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
-agent_xml="$(sed -e "s|@NODE@|$NODE|g" -e "s|@REPO@|$REPO|g" -e "s|@HOME@|$HOME|g" \
+agent_xml="$(sed -e "s|@NODE@|$NODE|g" -e "s|@REPO@|$REPO|g" -e "s|@HOME@|$HOME|g" -e "s|@AGENT_PORT@|$AGENT_PORT|g" \
   "$HERE/$AGENT_LABEL.plist")"
 if [[ "$DRY_RUN" == "1" ]]; then
   printf '+ write %s\n' "$AGENT_PLIST" >&2

@@ -55,15 +55,17 @@ npm ci && npm run build
 deploy/macos/install-relay.sh
 ```
 
-It starts a Colima VM for the relay (1 CPU, 1 GiB, 10 GiB disk) and a LaunchAgent that starts it at login, builds and starts the relay container, sets up the token and passphrase, and installs the `things-mcp` LaunchAgent. It then asks, defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. Options: `--public-url`, `--rotate-token`, `--change-passphrase`, `--no-ip-allowlist`; `DRY_RUN=1` prints instead of changing anything.
+It starts a Colima VM for the relay (1 CPU, 512 MiB, 10 GiB disk) and a LaunchAgent that starts it at login, builds and starts the relay container, sets up the token and passphrase, and installs the `things-mcp` LaunchAgent. It then asks, defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. Options: `--public-url`, `--rotate-token`, `--change-passphrase`, `--no-ip-allowlist`; `DRY_RUN=1` prints instead of changing anything.
 
 Funnel ([CLI reference](https://tailscale.com/docs/reference/tailscale-cli/funnel)):
 
 ```sh
-tailscale funnel --bg 8787         # on, survives restarts
+tailscale funnel --bg 27481         # on, survives restarts
 tailscale funnel status
-tailscale funnel --bg 8787 off     # off; "tailscale funnel reset" clears all Funnel settings
+tailscale funnel --bg 27481 off     # off; "tailscale funnel reset" clears all Funnel settings
 ```
+
+The host ports are 27481 (public, for Funnel) and 23917 (agent link), on `127.0.0.1` only. If either is taken, set `RELAY_PUBLIC_PORT` or `RELAY_AGENT_PORT` before running the installer and the uninstaller.
 
 By default the relay answers only Anthropic's published outbound addresses, except the consent pages your browser opens. If Claude can't connect and the relay log shows `not in THINGS_RELAY_ALLOWED_CLIENTS`, re-run with `--no-ip-allowlist`.
 
