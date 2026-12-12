@@ -250,10 +250,10 @@ These steps follow Tailscale's own docs, linked on each step; check them there i
 5. **Turn Funnel on for the relay's port**, once the installer below has the relay running. `--bg` keeps it on in the background, across restarts, until you turn it off ([tailscale funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel)). The installer offers to run this for you:
 
    ```sh
-   tailscale funnel --bg 8787
+   tailscale funnel --bg 27481
    ```
 
-   That serves `https://<your-mac>.<tailnet>.ts.net` (port 443) from `127.0.0.1:8787`.
+   That serves `https://<your-mac>.<tailnet>.ts.net` (port 443) from `127.0.0.1:27481`.
 6. **Check it:**
 
    ```sh
@@ -263,7 +263,7 @@ These steps follow Tailscale's own docs, linked on each step; check them there i
 7. **Turn it off** by adding `off` to the same command with the same flags, or clear all of this Mac's Funnel settings with `reset` (same page):
 
    ```sh
-   tailscale funnel --bg 8787 off
+   tailscale funnel --bg 27481 off
    tailscale funnel reset
    ```
 
@@ -287,7 +287,7 @@ deploy/macos/install-relay.sh          # asks for a relay passphrase; no sudo ne
 
 The installer:
 
-- starts a Colima VM just for the relay, called `things-relay`, with 1 CPU, 1 GiB of memory and 10 GiB of disk (Colima's default is 2, 2 and 100), on Apple's own virtualization on Apple silicon with macOS 13 or later. Colima normally shares your home folder into its VM, writable; this one shares nothing. It leaves your Docker context as it was, and leaves Colima's default VM alone;
+- starts a Colima VM just for the relay, called `things-relay`, with 1 CPU, 512 MiB of memory and 10 GiB of disk (Colima's default is 2, 2 and 100), on Apple's own virtualization on Apple silicon with macOS 13 or later. Colima normally shares your home folder into its VM, writable; this one shares nothing. It leaves your Docker context as it was, and leaves Colima's default VM alone;
 - installs a LaunchAgent that starts that VM at login;
 - builds the relay image, starts the container, installs `things-mcp` as a LaunchAgent that dials it, and checks that both answer;
 - then asks, each time defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. If you say yes to Funnel, it prints the connector URL.
@@ -308,7 +308,7 @@ DOCKER_HOST="$(colima status things-relay --json | sed -n 's/.*"docker_socket": 
 
 **Battery cost off-grid.** An Apple silicon MacBook that is awake with its screen off typically draws a few watts, and the VM and container add a little at idle (the relay itself uses about 30 MB). Over a day that can add up to tens of watt-hours, plus your charger's conversion loss. These are estimates, not measurements of your setup: check your battery monitor's draw with the Mac asleep and then awake with the screen off before you leave it on. If the cost is too high, leave sleep as it is and accept that Claude reaches Things only while the Mac is awake.
 
-To turn public access off: `tailscale funnel --bg 8787 off`. To stop the relay and its VM: `deploy/macos/uninstall-relay.sh`. To remove everything, the VM included: `deploy/macos/uninstall-relay.sh --purge`.
+The host ports are 27481 (public, for Funnel) and 23917 (agent link), on `127.0.0.1` only. If either is taken, set `RELAY_PUBLIC_PORT` or `RELAY_AGENT_PORT` before running the installer and the uninstaller. To turn public access off: `tailscale funnel --bg 27481 off`. To stop the relay and its VM: `deploy/macos/uninstall-relay.sh`. To remove everything, the VM included: `deploy/macos/uninstall-relay.sh --purge`.
 
 The compose file also works with other Docker-compatible runtimes, such as OrbStack, if you run it yourself; the installer sets up Colima only.
 

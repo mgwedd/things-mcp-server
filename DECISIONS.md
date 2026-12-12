@@ -14,9 +14,9 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 - **The relay runs in a container** (`deploy/macos/Dockerfile`, `compose.yaml`). On macOS every container runs inside a small Linux VM, so the relay is separated from the owner's account by a hypervisor as well as by the container. The container runs as a non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, a memory, CPU and process cap, no folder from the Mac mounted, and its own bridge network. The image has node and the relay's runtime dependencies only (npm and yarn removed), is built from the checkout with no install scripts, and starts from a digest-pinned `node:22-alpine`.
 - **Only relay state is persistent**, on two named volumes: registered clients and refresh-token hashes (read-write), and the two credential hashes (read-only to the relay, written by one-shot containers with no network).
-- **Ports are published on the Mac's `127.0.0.1` only**: 8787 for Funnel, 8788 for the agent link. Inside the container the relay binds its own `eth0` address (new `@eth0:8787` listen syntax), because loopback inside a container cannot be published and binding every interface is still refused.
-- **`things-mcp` stays a LaunchAgent in the owner's session** and dials `127.0.0.1:8788` with the same Keychain-held bearer token. It still opens no listener.
-- **Public HTTPS comes from Tailscale Funnel**, proxying `https://<mac>.<tailnet>.ts.net` to `127.0.0.1:8787`. TLS ends in `tailscaled` on the Mac; Funnel's relay servers pass the encrypted stream through. `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` to the client address, overwriting any value the client sent.
+- **Ports are published on the Mac's `127.0.0.1` only**: 27481 for Funnel, 23917 for the agent link. Inside the container the relay binds its own `eth0` address (new `@eth0:8787` listen syntax), because loopback inside a container cannot be published and binding every interface is still refused.
+- **`things-mcp` stays a LaunchAgent in the owner's session** and dials `127.0.0.1:23917` with the same Keychain-held bearer token. It still opens no listener.
+- **Public HTTPS comes from Tailscale Funnel**, proxying `https://<mac>.<tailnet>.ts.net` to `127.0.0.1:27481`. TLS ends in `tailscaled` on the Mac; Funnel's relay servers pass the encrypted stream through. `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` to the client address, overwriting any value the client sent.
 - **The relay trusts exactly one proxy hop in the container** (`THINGS_RELAY_TRUST_PROXY=1`), because `tailscaled`'s connection reaches it through the runtime's port forward rather than from loopback. Trusting every hop (`true`) is refused in code.
 - **An optional client allowlist** (`THINGS_RELAY_ALLOWED_CLIENTS`). The installer sets it to Anthropic's published outbound ranges (`160.79.104.0/21`, `153.61.208.0/20`), so registration, token, revocation, metadata and `/mcp` answer only Claude's servers. `/authorize` and `/consent` stay open, because the owner's browser loads them from wherever the owner is.
 - **The relay refuses credential files that every user can read or anyone else can write, and a state directory that every user can read.** This applies on Linux too.
@@ -24,7 +24,7 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 **Runtime.** The owner chose **Colima**: open source (MIT), installed with Homebrew, and scriptable end to end, so the installer can set it up with no app settings to click. The relay gets its own Colima profile, `things-relay`, so it does not depend on or disturb Colima's default VM:
 
-- *Small.* 1 CPU, 1 GiB of memory and 10 GiB of disk, against Colima's defaults of 2, 2 and 100. The relay uses about 30 MB; the rest is the VM's own Linux and Docker.
+- *Small.* 1 CPU, 512 MiB of memory and 10 GiB of disk, against Colima's defaults of 2, 2 and 100. The relay uses about 30 MB; the rest is the VM's own Linux and Docker.
 - *Nothing shared in.* Colima mounts the owner's home folder into its VM, writable, by default. The installer starts the profile with `--mount none`, so a container escape into the VM finds no host files.
 - *Apple's virtualization* (`--vm-type vz`) on Apple silicon with macOS 13 or later; Colima's default elsewhere.
 - *Docker context untouched* (`--activate=false`); the scripts talk to the profile's own socket.
@@ -45,9 +45,9 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - Pro: one machine, nothing to rent, no `sudo` to install. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
 - Pro: no third party sees plaintext. TLS ends on the Mac.
 - Pro: a relay compromise lands in an unprivileged, read-only container inside a VM, with no view of the owner's files or Keychain.
-- Con: the Colima VM reserves 1 GiB of memory and costs a little battery. The relay itself uses about 30 MB.
+- Con: the Colima VM reserves 512 MiB of memory and costs a little battery. The relay itself uses about 30 MB.
 - Con: the IP allowlist rests on Anthropic's published ranges. If they change, Claude's calls get 403 until the list is updated; the relay logs every refusal with the address. The ranges are shared by every Anthropic customer, so the allowlist narrows who can try, and the passphrase and tokens remain the real gate.
-- Con: with one trusted hop, a process on the Mac that connects to `127.0.0.1:8787` directly can choose its own `X-Forwarded-For`. Local processes are already inside the boundary that matters (they run beside the Keychain), so this is accepted.
+- Con: with one trusted hop, a process on the Mac that connects to `127.0.0.1:27481` directly can choose its own `X-Forwarded-For`. Local processes are already inside the boundary that matters (they run beside the Keychain), so this is accepted.
 - Con: the Funnel hostname is public and lasts as long as the machine's name.
 - Con: Things answers only while the Mac is awake and logged in. When it sleeps, Claude gets a connection error.
 - CLAUDE.md rule 7 is reworded: the rule is now "no listener in `things-mcp`", not "no listener on the Mac", and it names the only allowed shape for a relay on the Mac.

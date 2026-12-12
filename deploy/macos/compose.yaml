@@ -24,11 +24,11 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    # Reachable from this Mac only. Tailscale Funnel forwards to 8787;
-    # things-mcp dials 8788. Nothing else on your network can connect.
+    # Reachable from this Mac only. Tailscale Funnel forwards to the public port (default 27481);
+    # things-mcp dials the agent port (default 23917). Nothing else on your network can connect.
     ports:
-      - "127.0.0.1:8787:8787"
-      - "127.0.0.1:8788:8788"
+      - "127.0.0.1:${RELAY_PUBLIC_PORT:-27481}:8787"
+      - "127.0.0.1:${RELAY_AGENT_PORT:-23917}:8788"
     # No host folders: only the relay's own state and its two credential
     # hashes, each on a named volume. The relay mounts the hashes read-only.
     volumes:
@@ -37,7 +37,7 @@ services:
     networks: [relay]
     restart: unless-stopped
     init: true
-    mem_limit: 192m
+    mem_limit: 128m
     cpus: 0.5
     pids_limit: 64
     logging:

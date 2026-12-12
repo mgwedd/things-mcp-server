@@ -145,7 +145,7 @@ The same relay can run on the Mac itself, in a container, behind Tailscale Funne
 
 - **Separation is by container and VM, not by host.** The container runs inside a Colima VM used only for the relay, with none of the Mac's folders shared into it (Colima shares your home folder, writable, unless told otherwise; the installer turns that off). The relay runs as a non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, memory, CPU and process limits, and no folder from the Mac. It cannot read your files, your Keychain or Things. `things-mcp` still runs as you and still opens no listener.
 - **Only relay state persists**, on two named volumes: clients and refresh-token hashes, and the credential hashes, which the relay mounts read-only.
-- **TLS ends on the Mac.** Funnel's relay servers carry the encrypted stream; `tailscaled` on the Mac decrypts it and hands it to `127.0.0.1:8787`, which the runtime forwards into the container. Tailscale and Funnel are trusted in place of Caddy and the ACME CA. No other company sees plaintext. Cloudflare Tunnel was rejected because Cloudflare would.
+- **TLS ends on the Mac.** Funnel's relay servers carry the encrypted stream; `tailscaled` on the Mac decrypts it and hands it to `127.0.0.1:27481`, which the runtime forwards into the container. Tailscale and Funnel are trusted in place of Caddy and the ACME CA. No other company sees plaintext. Cloudflare Tunnel was rejected because Cloudflare would.
 - **Forwarded headers.** `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` itself, replacing anything the client sent. The container trusts exactly one proxy hop, so per-client rate limits and the allowlist key on the real client address, and a client cannot prepend a fake one.
 - **Client allowlist.** By default only Anthropic's published outbound ranges reach registration, token, revocation, metadata and `/mcp`. Refusals are logged with the address. `/authorize` and `/consent` stay open to any address, because your browser loads them; the passphrase, its lockout and the rate limits guard them. `--no-ip-allowlist` turns it off.
 - **The ports are on `127.0.0.1` only.** Nothing on your network can reach them. Any local process can connect, so the agent token keeps them off the agent link, as on the tailnet.
@@ -153,9 +153,9 @@ The same relay can run on the Mac itself, in a container, behind Tailscale Funne
 
 **What it does not protect against, beyond the Linux case.**
 - *A relay compromise is local.* It lands in the container on the Mac that holds your data. It cannot see your files or Keychain, but a container or VM escape bug would be one step from there. If that worries you, the Linux relay (D-015) keeps the public listener off the Mac.
-- *Local processes and forwarded headers.* A process on the Mac that talks to `127.0.0.1:8787` directly can set its own `X-Forwarded-For` and so pass the allowlist. It still needs the passphrase or a token for anything that matters.
+- *Local processes and forwarded headers.* A process on the Mac that talks to `127.0.0.1:27481` directly can set its own `X-Forwarded-For` and so pass the allowlist. It still needs the passphrase or a token for anything that matters.
 - *The allowlist is shared.* Anthropic's ranges carry every Anthropic customer's connector calls. Someone who adds your URL as a connector in their own Claude account gets past the allowlist and can still trigger the consent lockout. They still cannot connect without your passphrase.
-- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --bg 8787 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
+- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --bg 27481 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
 
 ## Out of scope
 
