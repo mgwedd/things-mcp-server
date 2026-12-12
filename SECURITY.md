@@ -171,4 +171,4 @@ The same relay can run on the Mac itself, in a container, behind Tailscale Funne
 2. Code-sign the standalone binary and pin its hash for Keychain ACL.
 3. Extract audit writer into a separate process so the main server's TCB doesn't hold the SQLCipher key.
 4. Add a weekly `audit-review` script that summarizes activity by tool/area/outcome and surfaces anomalies.
-5. Add Touch-ID-gated `protonmcp lock` / `unlock`-style controls so the daemon can be locked without restarting.
+5. Add Touch-ID-gated `lock` / `unlock` controls so the daemon can be locked without restarting.

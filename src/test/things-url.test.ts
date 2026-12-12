@@ -53,8 +53,8 @@ describe("things-url: buildAddUrl", () => {
   });
 
   it("preserves list (area/project) name with spaces", () => {
-    const url = buildAddUrl({ title: "X", list: "Athena Care" });
-    assert.match(url, /list=Athena%20Care/);
+    const url = buildAddUrl({ title: "X", list: "Pet Care" });
+    assert.match(url, /list=Pet%20Care/);
   });
 });
 

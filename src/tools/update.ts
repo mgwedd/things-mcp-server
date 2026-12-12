@@ -75,7 +75,7 @@ export async function reschedule(
  * and rename / relocate the clone. Uses Things' native `duplicate=true` on
  * the update-project URL command — the original is untouched.
  *
- * Pattern: keep "Template: New Rental", "Template: Camping Trip" etc. as
+ * Pattern: keep "Template: New Client", "Template: Trip" etc. as
  * normal projects under a "Templates" Area in Things itself. Call this tool
  * to instantiate them. Templates live in Things, on every device, editable
  * in the app. No parallel definition.

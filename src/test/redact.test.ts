@@ -46,8 +46,8 @@ describe("redact.redactArgs", () => {
   it("keeps structural fields literal", () => {
     const args = {
       id: "ABC123",
-      list: "Camper",
-      area: "Rentals",
+      list: "Garden",
+      area: "Home",
       heading: "Plumbing",
       tags: ["@home", "@5min"],
       when: "today",
