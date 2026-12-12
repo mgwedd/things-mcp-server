@@ -227,12 +227,57 @@ Tailscale ACLs are worth adding: only the Mac's node may reach the relay on its 
 
 ### 6. Optional: remote access with only your Mac (Tailscale Funnel)
 
-The same relay can run on the Mac itself, so you need no Linux host. It runs in a locked-down container: not as root, read-only, with every capability dropped, no access to your files, Keychain or Things, and its ports open on `127.0.0.1` only. Tailscale Funnel gives it a public HTTPS address and ends TLS on the Mac, so no other company sees your traffic. See D-016 in `DECISIONS.md` and the Mac-only variant in `SECURITY.md`.
+The same relay can run on the Mac itself, so you need no Linux host. It runs in a locked-down container inside a small Linux VM from [Colima](https://github.com/abiosoft/colima): not as root, read-only, with every capability dropped, no access to your files, Keychain or Things, and its ports open on `127.0.0.1` only. Tailscale Funnel gives it a public HTTPS address and ends TLS on the Mac, so no other company sees your traffic. See D-016 in `DECISIONS.md` and the Mac-only variant in `SECURITY.md`.
 
-You need:
+#### 6a. Tailscale: CLI, sign-in, HTTPS and Funnel
 
-- **A container runtime.** [OrbStack](https://orbstack.dev) is the lightest and starts at login from its settings; it is free for personal use. [Colima](https://github.com/abiosoft/colima) is the open-source alternative: `brew install colima docker docker-compose && colima start --cpu 1 --memory 1`.
-- **Tailscale for macOS** (App Store or Standalone) with MagicDNS and HTTPS certificates on for your tailnet, and Funnel allowed for this Mac in your tailnet policy. The defaults allow it.
+These steps follow Tailscale's own docs, linked on each step; check them there if anything looks different on your Mac.
+
+1. **Install Tailscale and its CLI.** Tailscale recommends the Standalone app ([macOS variants](https://tailscale.com/docs/concepts/macos-variants)). In the app, open Settings, find CLI integration, choose "Show me how", then "Install Now" and enter your admin password; that puts `tailscale` in `/usr/local/bin` ([Tailscale CLI on macOS](https://tailscale.com/kb/1080/cli?tab=macos)). With the App Store app, call `/Applications/Tailscale.app/Contents/MacOS/Tailscale` instead; the installer finds it there and sets `TAILSCALE_BE_CLI=1` so the app acts as the CLI rather than opening its window (same page). Funnel needs Tailscale 1.38.3 or later ([Funnel](https://tailscale.com/docs/features/tailscale-funnel)).
+2. **Sign in** from the Tailscale menu bar icon with the account your tailnet uses. Check with:
+
+   ```sh
+   tailscale status
+   ```
+
+3. **Turn on MagicDNS and HTTPS certificates** for your tailnet: in the admin console's DNS page, turn on MagicDNS, then under HTTPS Certificates choose "Enable HTTPS" ([Enabling HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)). Your machine names and tailnet name then appear in a public certificate log, so rename the Mac first if its name says more than you want public.
+4. **Allow Funnel in your tailnet policy.** Funnel needs the `funnel` node attribute. The simplest way is to let the first `tailscale funnel` command ask: it prints a link, you approve in the browser, and Tailscale adds the attribute for `autogroup:member` and sets up the certificate. To do it by hand, open the admin console's Access controls page and choose "Add Funnel to policy" in its Funnel section, which adds this to the policy file ([Funnel](https://tailscale.com/docs/features/tailscale-funnel)):
+
+   ```json
+   "nodeAttrs": [{ "target": ["autogroup:member"], "attr": ["funnel"] }]
+   ```
+
+5. **Turn Funnel on for the relay's port**, once the installer below has the relay running. `--bg` keeps it on in the background, across restarts, until you turn it off ([tailscale funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel)). The installer offers to run this for you:
+
+   ```sh
+   tailscale funnel --bg 8787
+   ```
+
+   That serves `https://<your-mac>.<tailnet>.ts.net` (port 443) from `127.0.0.1:8787`.
+6. **Check it:**
+
+   ```sh
+   tailscale funnel status
+   ```
+
+7. **Turn it off** by adding `off` to the same command with the same flags, or clear all of this Mac's Funnel settings with `reset` (same page):
+
+   ```sh
+   tailscale funnel --bg 8787 off
+   tailscale funnel reset
+   ```
+
+Tailscale's docs disagree with themselves on macOS. The Funnel page says the App Store and Standalone apps can share ports with Funnel and only file sharing needs the open source variant, while the variants page's table lists Funnel only for the open source `tailscaled`. If `tailscale funnel` refuses on your app, the open source variant is the fallback; Tailscale calls it advanced, and it does not set MagicDNS on your Mac for you ([tailscaled on macOS](https://github.com/tailscale/tailscale/wiki/Tailscaled-on-macOS)). Do not run two variants at once: remove the app and restart before switching ([macOS variants](https://tailscale.com/docs/concepts/macos-variants)).
+
+```sh
+brew install --formula tailscale
+sudo brew services start tailscale
+sudo tailscale up
+```
+
+#### 6b. The relay
+
+You need [Homebrew](https://brew.sh). The installer offers to install Colima, the Docker CLI and Compose with it (`brew install colima docker docker-compose`) if they are missing.
 
 ```sh
 cd ~/src/things-mcp-server            # wherever your checkout is
@@ -240,21 +285,32 @@ npm ci && npm run build
 deploy/macos/install-relay.sh          # asks for a relay passphrase; no sudo needed
 ```
 
-The installer builds the relay image, starts the container, installs `things-mcp` as a LaunchAgent that dials it, and checks that both answer. Then it asks, each time defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. If you say yes to Funnel, it prints the connector URL.
+The installer:
+
+- starts a Colima VM just for the relay, called `things-relay`, with 1 CPU, 1 GiB of memory and 10 GiB of disk (Colima's default is 2, 2 and 100), on Apple's own virtualization on Apple silicon with macOS 13 or later. Colima normally shares your home folder into its VM, writable; this one shares nothing. It leaves your Docker context as it was, and leaves Colima's default VM alone;
+- installs a LaunchAgent that starts that VM at login;
+- builds the relay image, starts the container, installs `things-mcp` as a LaunchAgent that dials it, and checks that both answer;
+- then asks, each time defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. If you say yes to Funnel, it prints the connector URL.
 
 In Claude, add a custom connector with the URL `https://<your-mac>.<tailnet>.ts.net/mcp`, enter your passphrase on the relay's page and choose Allow. The first tool call may ask for Keychain access to `relay-agent-token`: choose Always Allow.
 
-By default the relay answers only Claude's servers, by Anthropic's published outbound addresses, except for the sign-in pages your browser opens. If Claude cannot connect and the relay log (`docker compose -f deploy/macos/compose.yaml logs relay`) shows `refused ... not in THINGS_RELAY_ALLOWED_CLIENTS` for Claude's calls, Anthropic's addresses have changed: re-run the installer with `--no-ip-allowlist` and open an issue.
+By default the relay answers only Claude's servers, by Anthropic's published outbound addresses, except for the sign-in pages your browser opens. If Claude cannot connect and the relay log shows `refused ... not in THINGS_RELAY_ALLOWED_CLIENTS` for Claude's calls, Anthropic's addresses have changed: re-run the installer with `--no-ip-allowlist` and open an issue. The installer prints the log command at the end; it is:
 
-**Always on.** The container restarts unless you stop it, and `things-mcp` restarts if it exits. Three things are up to you:
+```sh
+DOCKER_HOST="$(colima status things-relay --json | sed -n 's/.*"docker_socket": *"\([^"]*\)".*/\1/p')" \
+  docker compose -f deploy/macos/compose.yaml logs relay
+```
 
-- **Start the runtime at login.** OrbStack: Settings > General > Start at login. Colima: `brew services start colima` (the installer offers it).
-- **Stay logged in.** Things and the Keychain need your user session.
+**Always on.** The VM starts at login, the container restarts unless you stop it, and `things-mcp` restarts if it exits. Two things are up to you:
+
+- **Stay logged in.** Things and the Keychain need your user session, and the VM's LaunchAgent stops the VM when you log out.
 - **Keep the Mac awake.** Things only answers while the Mac is awake. On power, `sudo pmset -c sleep 0` stops idle sleep and still lets the screen turn off; it is the same as System Settings > Battery > Options > "Prevent automatic sleeping on power adapter when the display is off". On battery the Mac still sleeps as usual, so plug it in for always on. Closing the lid sleeps a MacBook unless an external display is attached. To undo: `sudo pmset -c sleep 10` (or the minutes you had).
 
-**Battery cost off-grid.** An Apple silicon MacBook that is awake with its screen off typically draws a few watts, and the container adds little at idle (the relay itself uses about 30 MB). Over a day that can add up to tens of watt-hours, plus your charger's conversion loss. These are estimates, not measurements of your setup: check your battery monitor's draw with the Mac asleep and then awake with the screen off before you leave it on. If the cost is too high, leave sleep as it is and accept that Claude reaches Things only while the Mac is awake.
+**Battery cost off-grid.** An Apple silicon MacBook that is awake with its screen off typically draws a few watts, and the VM and container add a little at idle (the relay itself uses about 30 MB). Over a day that can add up to tens of watt-hours, plus your charger's conversion loss. These are estimates, not measurements of your setup: check your battery monitor's draw with the Mac asleep and then awake with the screen off before you leave it on. If the cost is too high, leave sleep as it is and accept that Claude reaches Things only while the Mac is awake.
 
-To turn public access off: `tailscale funnel --https=443 off`. To remove everything: `deploy/macos/uninstall-relay.sh --purge`.
+To turn public access off: `tailscale funnel --bg 8787 off`. To stop the relay and its VM: `deploy/macos/uninstall-relay.sh`. To remove everything, the VM included: `deploy/macos/uninstall-relay.sh --purge`.
+
+The compose file also works with other Docker-compatible runtimes, such as OrbStack, if you run it yourself; the installer sets up Colima only.
 
 ## Tools
 

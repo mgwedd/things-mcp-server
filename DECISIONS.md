@@ -20,9 +20,17 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - **The relay trusts exactly one proxy hop in the container** (`THINGS_RELAY_TRUST_PROXY=1`), because `tailscaled`'s connection reaches it through the runtime's port forward rather than from loopback. Trusting every hop (`true`) is refused in code.
 - **An optional client allowlist** (`THINGS_RELAY_ALLOWED_CLIENTS`). The installer sets it to Anthropic's published outbound ranges (`160.79.104.0/21`, `153.61.208.0/20`), so registration, token, revocation, metadata and `/mcp` answer only Claude's servers. `/authorize` and `/consent` stay open, because the owner's browser loads them from wherever the owner is.
 - **The relay refuses credential files that every user can read or anyone else can write, and a state directory that every user can read.** This applies on Linux too.
-- **One installer, `deploy/macos/install-relay.sh`**, builds the image, sets up the token and passphrase, starts the container (`restart: unless-stopped`), installs the LaunchAgent, checks both ports, and then asks, defaulting to no, before turning on Funnel, before setting the Mac not to sleep on power, and (for Colima) before starting the runtime at login.
+- **One installer, `deploy/macos/install-relay.sh`**, offers to install Colima, Docker and Compose with Homebrew, starts the relay's own Colima VM and a LaunchAgent that starts it at login, builds the image, sets up the token and passphrase, starts the container (`restart: unless-stopped`), installs the `things-mcp` LaunchAgent, checks both ports, and then asks, defaulting to no, before turning on Funnel and before setting the Mac not to sleep on power.
 
-**Runtime.** Any Docker-compatible runtime works; the documented choice is **OrbStack**: lowest idle cost of the options (its own figure is about 0.1% CPU at idle, memory grows and shrinks with use), starts at login from a setting, and needs no admin helper for anything the relay uses. It is free for personal use and closed source. **Colima** is the open-source fallback (MIT, `brew services start colima` for login, root needed only for a reachable VM IP, which the relay does not use), but it reserves 2 CPUs and 2 GiB by default; `colima start --cpu 1 --memory 1` is enough. *Docker Desktop* works but is heavier, installs a privileged helper and needs a paid licence for larger businesses. *Apple's `container` tool* needs macOS 26 and Apple silicon and does not yet document restart policies, start at login or compose, so it is not turnkey yet.
+**Runtime.** The owner chose **Colima**: open source (MIT), installed with Homebrew, and scriptable end to end, so the installer can set it up with no app settings to click. The relay gets its own Colima profile, `things-relay`, so it does not depend on or disturb Colima's default VM:
+
+- *Small.* 1 CPU, 1 GiB of memory and 10 GiB of disk, against Colima's defaults of 2, 2 and 100. The relay uses about 30 MB; the rest is the VM's own Linux and Docker.
+- *Nothing shared in.* Colima mounts the owner's home folder into its VM, writable, by default. The installer starts the profile with `--mount none`, so a container escape into the VM finds no host files.
+- *Apple's virtualization* (`--vm-type vz`) on Apple silicon with macOS 13 or later; Colima's default elsewhere.
+- *Docker context untouched* (`--activate=false`); the scripts talk to the profile's own socket.
+- *Start at login* from a LaunchAgent (`com.thingsmcp.colima`) that runs `colima start things-relay --foreground`. `brew services start colima` would only start the default profile.
+
+*OrbStack* has a lower idle cost and starts at login from a setting, but is closed source and configured by hand; the compose file still works with it, run by hand. *Docker Desktop* is heavier, installs a privileged helper and needs a paid licence for larger businesses. *Apple's `container` tool* needs macOS 26 and Apple silicon and does not yet document restart policies, start at login or compose.
 
 **Alternatives.**
 
@@ -37,7 +45,7 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - Pro: one machine, nothing to rent, no `sudo` to install. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
 - Pro: no third party sees plaintext. TLS ends on the Mac.
 - Pro: a relay compromise lands in an unprivileged, read-only container inside a VM, with no view of the owner's files or Keychain.
-- Con: the container runtime's VM costs memory and a little battery. The relay itself uses about 30 MB.
+- Con: the Colima VM reserves 1 GiB of memory and costs a little battery. The relay itself uses about 30 MB.
 - Con: the IP allowlist rests on Anthropic's published ranges. If they change, Claude's calls get 403 until the list is updated; the relay logs every refusal with the address. The ranges are shared by every Anthropic customer, so the allowlist narrows who can try, and the passphrase and tokens remain the real gate.
 - Con: with one trusted hop, a process on the Mac that connects to `127.0.0.1:8787` directly can choose its own `X-Forwarded-For`. Local processes are already inside the boundary that matters (they run beside the Keychain), so this is accepted.
 - Con: the Funnel hostname is public and lasts as long as the machine's name.
