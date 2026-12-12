@@ -21,12 +21,12 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelconte
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { isJSONRPCErrorResponse, isJSONRPCRequest, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
 import { RELAY_SCOPE, type RelayConfig } from "./config.js";
 import { setConsentHeaders } from "./consent.js";
 import { safeEqual, sha256 } from "./crypto.js";
-import { AgentHub } from "./hub.js";
+import { AGENT_OFFLINE, AGENT_TIMEOUT, AgentHub, RELAY_BUSY } from "./hub.js";
 import { RelayOAuthProvider } from "./oauth.js";
 import type { StateStore } from "./store.js";
 
@@ -49,6 +49,32 @@ export interface CreateRelayOptions {
 
 function log(line: string): void {
   process.stderr.write(`things-relay: ${line}\n`);
+}
+
+const FORWARDING_ERRORS = new Set([AGENT_OFFLINE, AGENT_TIMEOUT, RELAY_BUSY]);
+
+/**
+ * One log line for a request the relay itself could not get answered: the Mac
+ * was not connected, did not answer in time, or the queue was full. It names
+ * the MCP method and, for tools/call, the tool; never arguments or results.
+ * Errors that come back from the Mac are its own business and are not logged.
+ */
+export function forwardFailureLine(request: JSONRPCMessage, reply: JSONRPCMessage | undefined): string | undefined {
+  if (!reply || !isJSONRPCErrorResponse(reply) || !FORWARDING_ERRORS.has(reply.error.code)) return undefined;
+  if (!isJSONRPCRequest(request)) return undefined;
+  const name = request.method === "tools/call" && typeof request.params?.name === "string" ? ` (${request.params.name.slice(0, 64)})` : "";
+  return `mcp ${request.method.slice(0, 64)}${name}: ${reply.error.message}`;
+}
+
+/**
+ * The SDK answers a request in a protocol revision it does not speak with
+ * 400 and a non-standard error, which tells a newer client to fall back to
+ * initialize. Say that plainly instead of looking like a failure.
+ */
+export function transportErrorLine(message: string): string {
+  const m = /Unsupported protocol version: (\S+)/.exec(message);
+  if (m) return `mcp: client asked for protocol ${m[1]}, which this relay does not speak; answered 400 so it can fall back to an older one`;
+  return `mcp transport: ${message}`;
 }
 
 /**
@@ -172,10 +198,14 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
     transport.onmessage = (message: JSONRPCMessage) => {
       void hub
         .forward(message)
-        .then((reply) => (reply ? transport.send(reply) : undefined))
+        .then((reply) => {
+          const line = forwardFailureLine(message, reply);
+          if (line) log(line);
+          return reply ? transport.send(reply) : undefined;
+        })
         .catch((err: unknown) => log(`forward failed: ${err instanceof Error ? err.message : "unknown"}`));
     };
-    transport.onerror = (err) => log(`mcp transport: ${err.message}`);
+    transport.onerror = (err) => log(transportErrorLine(err.message));
     res.on("close", () => {
       void transport.close();
     });
