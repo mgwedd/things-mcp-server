@@ -4,9 +4,9 @@ Context for Claude (and other coding agents) working on this repo. Read this fir
 
 ## What this is
 
-A local macOS MCP server that exposes Things 3 as agent tools. Built for one user (Michael, staff engineer at Okta) as the task-management backend for a personal AI executive assistant ("Pepper Potts" model). Things 3 is the single source of truth (syncs across Mac + iOS + Watch via Things Cloud); this server lets Claude read and modify that data through the same supported URL-scheme + AppleScript surface Cultured Code exposes to third-party apps.
+A local macOS MCP server that exposes Things 3 as agent tools, built as the task-management backend for a personal AI assistant. Things 3 is the single source of truth (syncs across Mac + iOS + Watch via Things Cloud); this server lets Claude read and modify that data through the same supported URL-scheme + AppleScript surface Cultured Code exposes to third-party apps.
 
-This is NOT a generic Things integration. Design decisions favor a security-paranoid single user over broad compatibility. Audit log encryption, Keychain-held tokens, per-tool policy, and content redaction exist because the user runs the broader system that this plugs into.
+This is NOT a generic Things integration. Design decisions favor a security-paranoid single user over broad compatibility. Audit log encryption, Keychain-held tokens, per-tool policy, and content redaction exist because the server is meant to sit inside a larger personal-assistant system that handles sensitive data.
 
 ## Architectural pillars
 
@@ -22,7 +22,8 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 
 | File | Purpose |
 |---|---|
-| `README.md` | User-facing setup + tool reference + future architecture diagram |
+| `README.md` | User-facing overview, setup, tool reference |
+| `docs/remote-access.md` | Relay setup, Linux host or Mac-only with Tailscale Funnel |
 | `SECURITY.md` | Threat model, secret handling, redaction rules |
 | `DECISIONS.md` | Why we chose each major design point. **Read before refactoring.** |
 | `src/index.ts` | MCP server entry, stdio or relay transport, tool dispatch, SIGHUP/SIGTERM handlers |
@@ -101,19 +102,18 @@ These are not preferences — they're load-bearing for the threat model.
 
 ## Current state and next steps
 
-**Phase 1 (in progress):** local stdio MCP on the user's main Mac. The user is in the middle of smoke testing — first end-to-end loop through Cowork → MCP → Things3 → audit log.
+**Phase 1 (in progress):** local stdio MCP on the Mac. Smoke testing the first end-to-end loop: MCP client → MCP → Things3 → audit log.
 
-**Pending tasks:** see `TaskList` if running under Cowork. High-level:
+**Pending tasks:**
 
 - Smoke-test the local flow (in progress)
 - Add four borrowed read tools from hald/things-mcp (trash list, recent items, search_advanced, get_project structure) — design in DECISIONS.md
 - Add contract tests for every tool (schema validation + registry consistency)
 - Remote access: built as the relay plus outbound Mac transport (D-015), on Linux or in a container on the Mac behind Funnel (D-016); needs deployment and a smoke test from Claude
-- Headless MBP host runbook (camper, Starlink-always-on)
 
-**Phase 2 (future):** the same MCP migrated to a screen-broken MBP in the user's camper, accessed remotely via Tailscale + Starlink. README "Future architecture" section has the topology diagram and migration steps.
+**Phase 2 (future):** run the MCP on a dedicated always-on Mac, reached remotely through the relay.
 
-**Phase 3 (further future):** broker + proton-mail-mcp + proton-cal-mcp + content gate routing bodies to local model and metadata to Claude. This MCP is one of three planned surfaces. Threat model is the unifying primitive.
+**Phase 3 (further future):** a broker in front of several MCP servers, with a content gate that routes message bodies to a local model and only metadata to Claude. This MCP would be one surface. Threat model is the unifying primitive.
 
 ## Conventions
 

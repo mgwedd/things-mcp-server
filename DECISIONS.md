@@ -45,7 +45,7 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - Pro: one machine, nothing to rent, no `sudo` to install. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
 - Pro: no third party sees plaintext. TLS ends on the Mac.
 - Pro: a relay compromise lands in an unprivileged, read-only container inside a VM, with no view of the owner's files or Keychain.
-- Con: the Colima VM reserves 1 GiB of memory and costs a little battery. The relay itself uses about 30 MB.
+- Con: the Colima VM reserves 1 GiB of memory and uses a little power. The relay itself uses about 30 MB.
 - Con: the IP allowlist rests on Anthropic's published ranges. If they change, Claude's calls get 403 until the list is updated; the relay logs every refusal with the address. The ranges are shared by every Anthropic customer, so the allowlist narrows who can try, and the passphrase and tokens remain the real gate.
 - Con: with one trusted hop, a process on the Mac that connects to `127.0.0.1:8787` directly can choose its own `X-Forwarded-For`. Local processes are already inside the boundary that matters (they run beside the Keychain), so this is accepted.
 - Con: the Funnel hostname is public and lasts as long as the machine's name.
@@ -56,7 +56,7 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ## D-015 — Remote access through a Linux relay the Mac dials out to
 
-**Context.** The owner wants Claude (claude.ai, the phone app, Claude Duet) to reach Things as a custom connector. A custom connector needs a public HTTPS URL and an OAuth sign-in Claude accepts (dynamic client registration, PKCE, refresh). Things itself can only be driven from a Mac (D-008, D-014), and the owner wants the internet-facing part on Linux with the Mac opening no inbound port. Task #17 planned "HTTP transport + bearer auth" on the Mac behind Tailscale; that alone can't serve Claude's connector, which lives outside the tailnet and only speaks OAuth.
+**Context.** The owner wants Claude (claude.ai and the phone and desktop apps) to reach Things as a custom connector. A custom connector needs a public HTTPS URL and an OAuth sign-in Claude accepts (dynamic client registration, PKCE, refresh). Things itself can only be driven from a Mac (D-008, D-014), and the owner wants the internet-facing part on Linux with the Mac opening no inbound port. Task #17 planned "HTTP transport + bearer auth" on the Mac behind Tailscale; that alone can't serve Claude's connector, which lives outside the tailnet and only speaks OAuth.
 
 **Decision.** Split the server:
 
@@ -84,7 +84,7 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ## D-014 — URL scheme + AppleScript, not the reverse-engineered Things Cloud API
 
-**Context.** Discovered `arthursoares/things-cloud-sdk` (Go SDK for the reverse-engineered Things Cloud sync protocol) and `wbopan/things-cloud-mcp` (MCP server built on it, public hosted endpoint at `thingscloudmcp.com`). Both bypass the local Mac entirely — direct HTTPS to Things' sync servers, no AppleScript, no URL scheme, no macOS dependency. Tempting for Phase 2 because it would let Pepper run on a Linux VPS instead of requiring the camper MBP.
+**Context.** Discovered `arthursoares/things-cloud-sdk` (Go SDK for the reverse-engineered Things Cloud sync protocol) and `wbopan/things-cloud-mcp` (MCP server built on it, public hosted endpoint at `thingscloudmcp.com`). Both bypass the local Mac entirely — direct HTTPS to Things' sync servers, no AppleScript, no URL scheme, no macOS dependency. Tempting for Phase 2 because it would let the assistant run on a Linux VPS instead of requiring an always-on Mac.
 
 **Decision.** Keep our URL-scheme + AppleScript approach. Do not adopt the Cloud API.
 
@@ -98,8 +98,8 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - Pro: No password leaves the machine. Our Keychain item holds a scope-bounded URL-scheme auth-token; the Cloud API requires the master Things Cloud username + password (or OAuth-flavored access that holds the same blast radius). The token can be rotated in Things settings; the password can't be scoped without losing all access.
 - Pro: Documented, supported surfaces. AppleScript dictionary and URL scheme are maintained by Cultured Code for compatibility. The Cloud API is reverse-engineered, undocumented ("no official API documentation available, all requests need to be reverse engineered" — SDK README). Could break on any Things release. Could trigger account flags for non-Things-app User-Agents.
 - Pro: Smaller TCC blast radius. AppleScript → Things3 only. Cloud-API credentials can do anything in your account from anywhere on the internet.
-- Con: Mac dependency stays. Phase 2 still needs the camper MBP rather than a $50 Linux VPS.
-- Con: No native change-detection push. Pepper has to poll or be triggered by tool calls. **Worth borrowing the *pattern* from `arthursoares/things-cloud-sdk` — its sync engine emits 40+ semantic events (`TaskMovedToToday`, `TaskCompleted`, `TaskTagsChanged`).** We can implement a poll-based version on AppleScript: periodic snapshot → diff → emit events to a local SQLite log. Same primitive, same trust model. Tracked for the future as a `things-watcher` companion.
+- Con: Mac dependency stays. Phase 2 still needs an always-on Mac rather than a cheap Linux VPS.
+- Con: No native change-detection push. The assistant has to poll or be triggered by tool calls. **Worth borrowing the *pattern* from `arthursoares/things-cloud-sdk` — its sync engine emits 40+ semantic events (`TaskMovedToToday`, `TaskCompleted`, `TaskTagsChanged`).** We can implement a poll-based version on AppleScript: periodic snapshot → diff → emit events to a local SQLite log. Same primitive, same trust model. Tracked for the future as a `things-watcher` companion.
 - Con: AppleScript latency (~500ms/call) and URL-scheme rate limit (250 items / 10s). Acceptable for personal-EA volumes.
 
 The `thingscloudmcp.com` hosted version is a hard no regardless — multi-user server with everyone's Things Cloud credentials in a Fly.io volume is exactly the pattern this project exists to avoid (see the broader "I don't trust those connect-CRUD" stance that started this whole conversation).
@@ -151,7 +151,7 @@ The `thingscloudmcp.com` hosted version is a hard no regardless — multi-user s
 
 ## D-011 — `clone_project` via Things' native `duplicate=true`, not YAML templates
 
-**Context.** Need a way to bootstrap new projects with a standard shape (new rental → onboarding/repairs/tenants/finance headings + starter todos).
+**Context.** Need a way to bootstrap new projects with a standard shape (for example a new client → onboarding/delivery/billing headings + starter todos).
 
 **Decision.** Keep "Template: X" projects in a Templates Area inside Things itself. `clone_project` calls `things:///update-project?id=X&duplicate=true&title=Y&area=Z`. Native Things behavior, single source of truth.
 
@@ -164,7 +164,7 @@ The `thingscloudmcp.com` hosted version is a hard no regardless — multi-user s
 
 - Pro: Templates editable in Things on every device. No parallel definition to drift.
 - Pro: One mechanism (`update-project`) handles cloning. Less code.
-- Con: User has to remember to maintain template projects. Documented in README.
+- Con: User has to remember to maintain template projects.
 
 ---
 
@@ -310,7 +310,7 @@ Each tier has different policy defaults, different rate-limit settings, and diff
 
 **Context.** MCP supports stdio (subprocess) and HTTP/SSE transports.
 
-**Decision.** Ship stdio only for v1. HTTP transport added later when remote access is needed (Phase 2 — camper MBP via Tailscale).
+**Decision.** Ship stdio only for v1. HTTP transport added later when remote access is needed (Phase 2, a remote Mac via Tailscale).
 
 **Alternatives.**
 
@@ -325,7 +325,7 @@ Each tier has different policy defaults, different rate-limit settings, and diff
 
 ## D-002 — No "prompt" elicitation tooling; LLM proposes, user accepts via chat
 
-**Context.** Per ADHD-friendly design, capture should be zero-friction. But triage involves Claude proposing Area/Tag/schedule for items, and the user approving.
+**Context.** Capture should be zero-friction. But triage involves Claude proposing Area/Tag/schedule for items, and the user approving.
 
 **Decision.** Triage happens in the chat conversation. Claude calls `list_todos({from: "inbox"})`, reasons about each, proposes a `bulk_reorganize` JSON, and asks the user once for batch approval. No special elicitation tool; the chat IS the UI.
 
@@ -355,7 +355,7 @@ Each tier has different policy defaults, different rate-limit settings, and diff
 **Consequences.**
 
 - Pro: User-owned data on user-owned devices. Things Cloud is E2E for paid plans.
-- Pro: Rich structure maps cleanly to multi-domain life (Rentals / Camper / Athena / Work / Personal).
+- Pro: Rich structure maps cleanly to multi-domain life (for example Home / Work / Personal).
 - Con: Mac-only. Acceptable — the user's life centers on Apple devices.
 
 ---
