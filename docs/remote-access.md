@@ -73,6 +73,10 @@ Things answers only while you're logged in and the Mac is awake. On power, `sudo
 
 Remove: `deploy/macos/uninstall-relay.sh` (stops everything) or `--purge` (also deletes the VM, volumes, image and Keychain token).
 
+### A second relay for another app
+
+The relay forwards MCP messages without reading them, so another app on the same Mac can reuse this code by running its own copy: its own container, ports, passphrase, agent token, state and OAuth clients, so a grant for one never opens the other. Set `THINGS_RELAY_SERVICE_NAME` (what the consent page and errors call it, default `Things`) and `THINGS_RELAY_CONSENT_PURPOSE` (what a client may do, finishing "wants to ... through this relay") in that copy's environment. Funnel serves only ports 443, 8443 and 10000, so the second relay takes one this relay and the app don't use, and its connector address carries that port, for example `https://<this-mac>.<tailnet>.ts.net:10000/mcp`.
+
 ## Connect Claude
 
 Add a custom connector with `https://<relay-host>/mcp`, enter your passphrase on the relay's page and choose Allow.

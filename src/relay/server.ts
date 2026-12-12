@@ -99,6 +99,7 @@ function securityHeaders(_req: Request, res: Response, next: NextFunction): void
 export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Relay {
   const hub = new AgentHub({
     requestTimeoutMs: config.requestTimeoutMs,
+    serviceName: config.serviceName,
     ...(opts.now ? { now: opts.now } : {}),
   });
   const provider = new RelayOAuthProvider({
@@ -106,6 +107,8 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
     resourceUrl: config.resourceUrl,
     redirectUris: config.redirectUris,
     ownerPassphraseHash: config.ownerPassphraseHash,
+    serviceName: config.serviceName,
+    consentPurpose: config.consentPurpose,
     accessTokenTtlSec: config.accessTokenTtlSec,
     refreshTokenTtlSec: config.refreshTokenTtlSec,
     maxClients: config.maxClients,
@@ -144,7 +147,7 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
       baseUrl: config.publicUrl,
       resourceServerUrl: config.resourceUrl,
       scopesSupported: [RELAY_SCOPE],
-      resourceName: "Things (via relay)",
+      resourceName: `${config.serviceName} (via relay)`,
       authorizationOptions: { ...rateLimit },
       tokenOptions: { ...rateLimit },
       revocationOptions: { ...rateLimit },

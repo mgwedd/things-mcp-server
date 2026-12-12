@@ -24,6 +24,12 @@
  *   THINGS_RELAY_ALLOWED_CLIENTS  optional comma-separated IPs or CIDRs; when set, only
  *                               these may reach the relay's machine-facing routes. The
  *                               owner's browser pages (/authorize, /consent) stay open.
+ *   THINGS_RELAY_SERVICE_NAME   what the relay fronts, as the consent page and errors name
+ *                               it; default "Things". A second relay for another app on
+ *                               the same Mac sets its own, so its consent page cannot be
+ *                               mistaken for this one's.
+ *   THINGS_RELAY_CONSENT_PURPOSE  what the client may do, finishing "wants to ... through
+ *                               this relay"; default "read and change your Things to-dos".
  *
  * A listen address may name a network interface instead of an IP, as
  * "@eth0:8787". The relay binds that interface's first IPv4 address. This is
@@ -53,6 +59,9 @@ export const DEFAULT_REDIRECT_URIS = [
 
 export const RELAY_SCOPE = "things";
 
+export const DEFAULT_SERVICE_NAME = "Things";
+export const DEFAULT_CONSENT_PURPOSE = "read and change your Things to-dos";
+
 export interface ListenAddress {
   host: string;
   port: number;
@@ -71,6 +80,10 @@ export interface RelayConfig {
   trustProxy: TrustProxy;
   /** When set, machine-facing public routes accept only these sources. */
   allowedClients: ClientAllowlist | undefined;
+  /** What the relay fronts, as the consent page, resource metadata and errors name it. */
+  serviceName: string;
+  /** What a client may do, as the consent page says it. */
+  consentPurpose: string;
   ownerPassphraseHash: string;
   /** SHA-256 of the Mac's agent token. */
   agentTokenHash: Buffer;
@@ -229,6 +242,29 @@ export function parseAllowedClients(raw: string | undefined): ClientAllowlist | 
   };
 }
 
+/**
+ * A display string from the environment: plain printable text, no markup
+ * characters, within a length. The consent page escapes it anyway; this keeps
+ * the page readable and refuses a value that looks like an attempt at markup.
+ */
+function parseDisplayText(raw: string | undefined, fallback: string, name: string, max: number): string {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = raw.trim().replace(/\s+/g, " ");
+  if (value.length > max) throw new Error(`${name} must be at most ${max} characters`);
+  if (!/^[\p{L}\p{N} .,'()\-]+$/u.test(value)) {
+    throw new Error(`${name} may use letters, digits, spaces and . , ' ( ) - only`);
+  }
+  return value;
+}
+
+export function parseServiceName(raw: string | undefined): string {
+  return parseDisplayText(raw, DEFAULT_SERVICE_NAME, "THINGS_RELAY_SERVICE_NAME", 40);
+}
+
+export function parseConsentPurpose(raw: string | undefined): string {
+  return parseDisplayText(raw, DEFAULT_CONSENT_PURPOSE, "THINGS_RELAY_CONSENT_PURPOSE", 120);
+}
+
 export function parseAgentTokenHash(raw: string): Buffer {
   const hex = raw.trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(hex)) {
@@ -299,6 +335,8 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     redirectUris: parseRedirectUris(env.THINGS_RELAY_REDIRECT_URIS),
     trustProxy: parseTrustProxy(env.THINGS_RELAY_TRUST_PROXY),
     allowedClients: parseAllowedClients(env.THINGS_RELAY_ALLOWED_CLIENTS),
+    serviceName: parseServiceName(env.THINGS_RELAY_SERVICE_NAME),
+    consentPurpose: parseConsentPurpose(env.THINGS_RELAY_CONSENT_PURPOSE),
     ownerPassphraseHash,
     agentTokenHash,
     accessTokenTtlSec: 60 * 60,
