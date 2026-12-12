@@ -139,7 +139,7 @@ export const TOOLS: ToolDef[] = [
     name: "get_project",
     description:
       "Return full detail for a single project: id, name, area, status, headings, todo count, due date, " +
-      "activation date, tags, AND the project's notes body. Use this for context-loading rentals, big initiatives, " +
+      "activation date, tags, AND the project's notes body. Use this for context-loading big initiatives, " +
       "or anything where you've stashed reference info in the project's notes field.",
     inputSchema: GetProjectInput,
     requiresToken: false,
@@ -184,7 +184,7 @@ export const TOOLS: ToolDef[] = [
     name: "clone_project",
     description:
       "Duplicate an existing project (with all headings + child to-dos) and rename / relocate the clone. " +
-      "Pattern: keep 'Template: New Rental', 'Template: Camping Trip' etc. as projects in a Templates Area, " +
+      "Pattern: keep 'Template: New Client', 'Template: Trip' etc. as projects in a Templates Area, " +
       "then call this tool to instantiate them. Templates live in Things, editable on any device.",
     inputSchema: CloneProjectInput,
     requiresToken: true,
@@ -196,7 +196,7 @@ export const TOOLS: ToolDef[] = [
     name: "show",
     description:
       "Navigate the Things UI to a list, area, project, tag, or to-do. " +
-      "Use built-in list IDs like 'inbox', 'today', 'upcoming', or pass a `query` like 'Camper'.",
+      "Use built-in list IDs like 'inbox', 'today', 'upcoming', or pass a `query` like 'Garden'.",
     inputSchema: ShowInput,
     requiresToken: false,
     handler: (a, d) => show(a, d),

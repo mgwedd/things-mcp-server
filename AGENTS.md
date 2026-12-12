@@ -6,7 +6,7 @@ Quick-start for AI coding agents (Claude Code, Cursor, Continue, etc.) on this r
 
 ## Repository in one sentence
 
-A local macOS MCP server that exposes Things 3 as agent tools, for a security-paranoid single user running a personal AI executive assistant ("Pepper Potts" model).
+A local macOS MCP server that exposes Things 3 as agent tools, for a security-focused single user running a personal AI assistant.
 
 ## Before you change anything
 

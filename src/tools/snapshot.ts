@@ -4,7 +4,7 @@
  * The snapshot is read-only consolidation of Areas / Tags / Projects-with-
  * headings from Things via AppleScript, backed by an in-memory TTL cache.
  *
- * For project bootstrapping (new rental, new trip, etc.), DON'T add YAML
+ * For project bootstrapping (new client, new trip, etc.), DON'T add YAML
  * templates here. Instead, keep a "Templates" Area in Things itself with
  * reference projects, and use `clone_project` (see tools/update.ts) to
  * duplicate them — Things' URL scheme supports `duplicate=true` on the

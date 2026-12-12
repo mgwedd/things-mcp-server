@@ -6,7 +6,7 @@
 #   - Homebrew is installed (https://brew.sh); the script offers to install
 #     Colima, the Docker CLI and Compose with it if they are missing;
 #   - Tailscale is installed and signed in, with MagicDNS and HTTPS on
-#     (README, step 6, has the steps);
+#     (docs/remote-access.md has the steps);
 #   - this checkout is built: npm ci && npm run build
 #
 # Then, as yourself (not with sudo):
