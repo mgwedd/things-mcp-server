@@ -18,17 +18,57 @@ export class AppleScriptError extends Error {
   }
 }
 
-export async function runScript(script: string): Promise<string> {
+/** Longer than any healthy read; shorter than the relay's 60 s request timeout. */
+export const SCRIPT_TIMEOUT_MS = 45_000;
+
+/**
+ * First line of osascript's error output, trimmed and capped. osascript
+ * reports both compile errors ("123:130: syntax error: ...") and runtime
+ * errors ("execution error: ... (-1728)") on one line; the number at the end
+ * is what makes the failure diagnosable.
+ */
+export function summarizeStderr(stderr: string, max = 300): string {
+  const line = stderr.split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+  return line.length > max ? `${line.slice(0, max)}...` : line;
+}
+
+export interface RunScriptOptions {
+  timeoutMs?: number;
+  /** For tests: the executable to run instead of osascript. */
+  command?: string;
+}
+
+export async function runScript(script: string, opts: RunScriptOptions = {}): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? SCRIPT_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
-    const proc = spawn("osascript", ["-e", script]);
+    const proc = spawn(opts.command ?? "osascript", ["-e", script]);
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill("SIGKILL");
+    }, timeoutMs);
     proc.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
     proc.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-    proc.on("error", (err) => reject(err));
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     proc.on("close", (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new AppleScriptError(`osascript exited ${code}`, stderr));
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new AppleScriptError(
+          `osascript did not finish within ${Math.ceil(timeoutMs / 1000)} s; Things may be busy or waiting on a ` +
+            "permission prompt (System Settings > Privacy & Security > Automation)",
+          stderr,
+        ));
+      } else if (code === 0) {
+        resolve(stdout);
+      } else {
+        const detail = summarizeStderr(stderr);
+        reject(new AppleScriptError(`osascript exited ${code}${detail ? `: ${detail}` : ""}`, stderr));
+      }
     });
   });
 }
@@ -54,8 +94,16 @@ const NOTES_END = "␄NOTES_END␄";     // EOT marker
  * when the time component is non-zero; otherwise it falls back to date-only
  * so the caller can tell "scheduled but not reminded" apart from "reminder
  * set."
+ *
+ * The handlers sit outside any `tell application "Things3"` block, so they
+ * need `using terms from` to compile Things' own terms (`due date`,
+ * `activation date`, `tag names`, `status`, `area`, `project`). Without it,
+ * every script that uses `todoRow` fails before it runs, with osascript
+ * exiting 1.
  */
-const AS_HELPERS = `
+export const AS_HELPERS = `
+using terms from application "Things3"
+
 on safeStr(v)
   try
     if v is missing value then return ""
@@ -104,13 +152,7 @@ on todoRow(t)
   set theStatus to (status of t) as string
   set theTags to ""
   try
-    set tagList to {}
-    repeat with tg in tag names of t
-      set end of tagList to (tg as string)
-    end repeat
-    set AppleScript's text item delimiters to ","
-    set theTags to tagList as string
-    set AppleScript's text item delimiters to ""
+    set theTags to my safeStr(tag names of t)
   end try
   set theArea to ""
   try
@@ -132,6 +174,8 @@ on todoRow(t)
     my isoDate(modification date of t) & "${TSV_SEP}" & ¬
     my isoDate(creation date of t)
 end todoRow
+
+end using terms from
 `;
 
 // ----------------------- types ---------------------------------------------
@@ -178,23 +222,24 @@ export interface ProjectDetail extends ProjectInfo {
  * "Upcoming", "Someday", "Logbook", "Tomorrow").
  */
 export async function getTodos(listName: string): Promise<TodoSummary[]> {
-  const script = `${AS_HELPERS}
+  const raw = await runScript(todoListScript(listName));
+  return parseTodoTsv(raw);
+}
+
+/** The script behind getTodos, exported so tests can check how it is built. */
+export function todoListScript(listName: string): string {
+  return `${AS_HELPERS}
 tell application "Things3"
   set theList to list "${escapeAppleScript(listName)}"
   set theTodos to to dos of theList
-  set out to ""
+  set rows to {}
   repeat with t in theTodos
-    if out is "" then
-      set out to my todoRow(t)
-    else
-      set out to out & "${ROW_SEP}" & my todoRow(t)
-    end if
+    set end of rows to my todoRow(t)
   end repeat
-  return out
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
 end tell
 `;
-  const raw = await runScript(script);
-  return parseTodoTsv(raw);
 }
 
 /**
@@ -215,15 +260,12 @@ tell application "Things3"
     return ""
   end try
   set theTodos to to dos of p
-  set out to ""
+  set rows to {}
   repeat with t in theTodos
-    if out is "" then
-      set out to my todoRow(t)
-    else
-      set out to out & "${ROW_SEP}" & my todoRow(t)
-    end if
+    set end of rows to my todoRow(t)
   end repeat
-  return out
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
 end tell
 `;
   const raw = await runScript(script);
@@ -242,15 +284,12 @@ export async function getTodosByDeadlineWindow(daysAhead: number): Promise<TodoS
 tell application "Things3"
   set cutoff to (current date) + ${Math.floor(daysAhead)} * days
   set theTodos to (to dos of list "Anytime") whose due date is not missing value and due date is less than or equal to cutoff
-  set out to ""
+  set rows to {}
   repeat with t in theTodos
-    if out is "" then
-      set out to my todoRow(t)
-    else
-      set out to out & "${ROW_SEP}" & my todoRow(t)
-    end if
+    set end of rows to my todoRow(t)
   end repeat
-  return out
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
 end tell
 `;
   const raw = await runScript(script);
@@ -267,15 +306,12 @@ export async function searchTodos(query: string, max: number = 50): Promise<Todo
   const script = `${AS_HELPERS}
 tell application "Things3"
   set theTodos to to dos of list "Anytime"
-  set out to ""
+  set rows to {}
   repeat with t in theTodos
-    if out is "" then
-      set out to my todoRow(t)
-    else
-      set out to out & "${ROW_SEP}" & my todoRow(t)
-    end if
+    set end of rows to my todoRow(t)
   end repeat
-  return out
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
 end tell
 `;
   const raw = await runScript(script);
@@ -413,13 +449,7 @@ tell application "Things3"
   set todoCount to (count of to dos of p) as string
   set theTags to ""
   try
-    set tagList to {}
-    repeat with tg in tag names of p
-      set end of tagList to (tg as string)
-    end repeat
-    set AppleScript's text item delimiters to ","
-    set theTags to tagList as string
-    set AppleScript's text item delimiters to ""
+    set theTags to my safeStr(tag names of p)
   end try
   set meta to (id of p as string) & "${TSV_SEP}" & ¬
     (name of p as string) & "${TSV_SEP}" & ¬

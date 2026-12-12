@@ -63,6 +63,23 @@ export function validateRelayUrl(raw: string): URL {
   throw new Error("THINGS_MCP_RELAY_URL must be https, or http to a loopback or tailnet (100.64.0.0/10) address");
 }
 
+/**
+ * A short reason for a failed poll. Node's fetch reports network failures as
+ * "fetch failed" with the real cause (ECONNREFUSED, ECONNRESET, ...) on
+ * `cause`. Never includes headers, so the agent token cannot leak.
+ */
+export function describeFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return "unknown error";
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause && typeof cause === "object") {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === "string" && code.length > 0) return code.slice(0, 64);
+    const msg = (cause as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.length > 0) return msg.slice(0, 120);
+  }
+  return err.message.slice(0, 120) || err.name;
+}
+
 export class RelayClientTransport implements Transport {
   onclose?: () => void;
   onerror?: (error: Error) => void;
@@ -136,6 +153,7 @@ export class RelayClientTransport implements Transport {
   private async pollLoop(): Promise<void> {
     let backoff = 0;
     let wasConnected = false;
+    let lastReason = "";
     while (this.running) {
       try {
         const url = new URL("agent/poll", this.endpointBase());
@@ -147,6 +165,7 @@ export class RelayClientTransport implements Transport {
         if (res.status === 204) {
           if (!wasConnected) this.log("connected");
           wasConnected = true;
+          lastReason = "";
           backoff = 0;
           continue;
         }
@@ -155,6 +174,7 @@ export class RelayClientTransport implements Transport {
         }
         if (!wasConnected) this.log("connected");
         wasConnected = true;
+        lastReason = "";
         backoff = 0;
         const body: unknown = await res.json();
         const items = Array.isArray(body) ? body : [body];
@@ -168,7 +188,12 @@ export class RelayClientTransport implements Transport {
         }
       } catch (err) {
         if (!this.running) break;
-        if (wasConnected) this.log("disconnected; retrying");
+        // Say why, once per distinct reason, so a helper that never connects
+        // (wrong port, rejected token, relay down) is not silent.
+        const reason = describeFetchError(err);
+        if (wasConnected) this.log(`disconnected (${reason}); retrying`);
+        else if (reason !== lastReason) this.log(`cannot reach the relay (${reason}); retrying`);
+        lastReason = reason;
         wasConnected = false;
         this.onerror?.(err instanceof Error ? err : new Error(String(err)));
         backoff = Math.min(this.maxBackoffMs, backoff === 0 ? 1000 : backoff * 2);

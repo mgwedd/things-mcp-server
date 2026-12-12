@@ -194,6 +194,31 @@ describe("relay end to end", () => {
     assert.equal(tokenRes.status, 200);
     const tokens = (await tokenRes.json()) as { access_token: string; refresh_token: string };
 
+    // A client on the 2026-07-28 protocol first sends a stateless request. The
+    // relay must answer 400 with an error that is not one of the modern
+    // protocol's own codes, so the client falls back to initialize instead of
+    // treating the relay as a modern server.
+    const probe = await fetch(new URL("/mcp", base), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${tokens.access_token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "server/discover",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "server/discover",
+        params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
+      }),
+    });
+    assert.equal(probe.status, 400);
+    const probeBody = (await probe.json()) as { error?: { code?: number } };
+    assert.ok(probeBody.error, "the 400 carries a JSON-RPC error");
+    assert.ok(![-32020, -32021, -32022, -32601].includes(probeBody.error.code ?? 0), "not a modern-protocol error code");
+
     const claude = new Client({ name: "claude-test", version: "0.0.0" });
     await claude.connect(
       new StreamableHTTPClientTransport(new URL("/mcp", base), {

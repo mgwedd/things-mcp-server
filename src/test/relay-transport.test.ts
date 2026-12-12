@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { parseListen, parsePublicUrl, parseRedirectUris } from "../relay/config.js";
-import { validateRelayUrl } from "../relay-transport.js";
+import { describeFetchError, RelayClientTransport, validateRelayUrl } from "../relay-transport.js";
 
 describe("relay URL validation on the Mac", () => {
   it("accepts https anywhere", () => {
@@ -45,5 +45,45 @@ describe("relay config", () => {
       "https://claude.com/api/mcp/auth_callback",
     ]);
     assert.throws(() => parseRedirectUris("http://evil.example/cb"), /https/);
+  });
+});
+
+describe("relay connection logging on the Mac", () => {
+  it("names the network cause of a failed fetch", () => {
+    const err = new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:23917"), { code: "ECONNREFUSED" }) });
+    assert.equal(describeFetchError(err), "ECONNREFUSED");
+    assert.equal(describeFetchError(new Error("poll returned HTTP 401 (agent token rejected)")), "poll returned HTTP 401 (agent token rejected)");
+    assert.equal(describeFetchError("nope"), "unknown error");
+  });
+
+  it("says why it cannot connect, once per reason, then that it connected", async () => {
+    const lines: string[] = [];
+    let calls = 0;
+    const refused = () => new TypeError("fetch failed", { cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }) });
+    let release: () => void = () => undefined;
+    const done = new Promise<void>((r) => (release = r));
+    const fetchImpl = (async () => {
+      calls++;
+      if (calls <= 3) throw refused();
+      if (calls === 4) return new Response(null, { status: 401 });
+      release();
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    const t = new RelayClientTransport({
+      baseUrl: new URL("http://127.0.0.1:1"),
+      token: "secret-agent-token",
+      maxBackoffMs: 2,
+      fetchImpl,
+      log: (l) => lines.push(l),
+    });
+    await t.start();
+    await done;
+    await t.close();
+    assert.deepEqual(lines, [
+      "cannot reach the relay (ECONNREFUSED); retrying",
+      "cannot reach the relay (poll returned HTTP 401 (agent token rejected)); retrying",
+      "connected",
+    ]);
+    assert.ok(lines.every((l) => !l.includes("secret-agent-token")));
   });
 });
