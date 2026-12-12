@@ -119,6 +119,8 @@ done
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$REPO/deploy/macos"
 COMPOSE="$HERE/compose.yaml"
+# shellcheck source=deploy/macos/launchd.sh
+source "$HERE/launchd.sh"
 for f in dist/index.js dist/relay/cli.js dist/scripts/relay-token.js package-lock.json; do
   [[ -f "$REPO/$f" ]] || die "build first: (cd $REPO && npm ci && npm run build)"
 done
@@ -333,10 +335,14 @@ else
   printf '%s\n' "$agent_xml" >"$AGENT_PLIST"
   chmod 644 "$AGENT_PLIST"
 fi
-if launchctl print "gui/$(id -u)/$AGENT_LABEL" >/dev/null 2>&1; then
-  run launchctl bootout "gui/$(id -u)/$AGENT_LABEL"
+# Replaces a copy that an earlier run loaded, so a changed file takes effect
+# and running the installer again works (deploy/macos/launchd.sh).
+if [[ "$DRY_RUN" == "1" ]]; then
+  printf '+ reload LaunchAgent %s from %s\n' "$AGENT_LABEL" "$AGENT_PLIST" >&2
+else
+  reload_launch_agent "gui/$(id -u)" "$AGENT_LABEL" "$AGENT_PLIST" \
+    || die "could not load the things-mcp LaunchAgent"
 fi
-run launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
 
 # ------------------------------------------------------------- 6. checks
 
