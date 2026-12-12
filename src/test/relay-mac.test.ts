@@ -1,8 +1,8 @@
 /**
- * The Mac-only layout (DECISIONS.md D-016): the relay runs on the Mac as its
- * own user, Tailscale Funnel terminates TLS on the Mac and proxies to the
- * relay on loopback, and the things-mcp process dials the agent listener on
- * loopback too. These tests cover what that layout adds over the Linux one:
+ * The Mac-only layout (DECISIONS.md D-016): the relay runs on the Mac (in a
+ * container; see relay-container.test.ts), Tailscale Funnel terminates TLS on
+ * the Mac and proxies to the relay on loopback, and the things-mcp process
+ * dials the agent listener on loopback too. These tests cover what that layout adds over the Linux one:
  * owner-only credential and state files, a loopback agent link, and the
  * relay behind a local reverse proxy that keeps the public Host and sets
  * X-Forwarded-For (what tailscaled's serve proxy does).
@@ -177,6 +177,8 @@ describe("relay on the Mac: behind Tailscale Funnel", () => {
       refreshTokenTtlSec: 86400,
       requestTimeoutMs: 5000,
       maxClients: 5,
+      trustProxy: "loopback",
+      allowedClients: undefined,
     };
     // Rate limits stay on here: the point is to see that they key on the
     // forwarded client address, not on tailscaled's loopback connection.
