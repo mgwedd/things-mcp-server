@@ -102,4 +102,4 @@ Rotate the Things token now and then: reset it in Things (Settings > General > M
 
 ## License
 
-MIT (or your preference — set before publishing).
+MIT. See [LICENSE](LICENSE).
