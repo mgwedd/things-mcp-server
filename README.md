@@ -219,7 +219,7 @@ node dist/scripts/relay-token.js     # stores the token in Keychain, prints only
 
 Put the printed hash in `/etc/things-relay/agent-token-hash` on the relay (mode 0600). Then start the relay with `sudo systemctl enable --now things-relay`.
 
-Install `deploy/com.thingsmcp.relay.plist` as a LaunchAgent, with your paths and the relay's tailnet address. The first run asks for Keychain access to `relay-agent-token`: choose Always Allow.
+Install the LaunchAgent from a built checkout, under Node 22 (it pins the node you run it with): `make agent-install RELAY_URL=http://<relay-tailnet-ip>:8788`. It renders `deploy/com.thingsmcp.relay.plist`, starts at login and restarts on exit. `make agent-logs` tails the log and `make agent-uninstall` removes it. The first run asks for Keychain access to `relay-agent-token`: choose Always Allow.
 
 **In Claude:** add a custom connector with the URL `https://<your-relay-host>/mcp`. Claude opens the relay's consent page. Enter the passphrase and choose Allow.
 
