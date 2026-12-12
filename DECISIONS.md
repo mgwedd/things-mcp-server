@@ -6,6 +6,37 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-016 — Mac-only remote access: the relay on the Mac as its own user, behind Tailscale Funnel
+
+**Context.** The owner wants Claude to reach Things with only the Mac, no Linux host. D-015 put the relay on Linux and rejected Funnel on the Mac because it would put an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session. That rejection was about running all of it in one process as the owner. It does not rule out running the same relay on the Mac with the same separation.
+
+**Decision.** Keep D-015's split, and let both halves run on the Mac:
+
+- **The relay runs as `_thingsrelay`**, a hidden user with no shell, no home and no access to the owner's files, Keychain or Things. It is a LaunchDaemon (`deploy/macos/com.thingsmcp.relay-server.plist`). Its code lives in `/usr/local/lib/things-relay`, owned by root, so the relay cannot change it. Both listeners bind to `127.0.0.1`.
+- **`things-mcp` stays a LaunchAgent in the owner's session** and dials the relay's agent listener on loopback with the same Keychain-held bearer token. It still opens no listener.
+- **Public HTTPS comes from Tailscale Funnel**, proxying `https://<mac>.<tailnet>.ts.net` to `127.0.0.1:8787`. TLS ends in `tailscaled` on the Mac; Funnel's relay servers pass the encrypted stream through. `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` to the client address, overwriting any value the client sent, so the relay's Host allowlist and per-client rate limits work unchanged.
+- **The relay refuses credential files that every user can read or anyone else can write, and a state directory that every user can read.** This applies on Linux too.
+- `deploy/macos/install-relay.sh` sets all of this up and stops short of turning Funnel on; the owner runs `tailscale funnel --bg 8787` as a separate step.
+
+**Alternatives.**
+
+- *Cloudflare Tunnel.* Truly outbound-only and well hardened, but TLS ends at Cloudflare's edge, so Cloudflare sees bearer tokens, the passphrase on the consent page and every Things title and note that passes through. It also needs a domain on Cloudflare, or a quick tunnel whose URL changes on every start and so cannot be an OAuth issuer. Rejected for privacy.
+- *ngrok and similar hosted tunnels.* Same plaintext problem as Cloudflare.
+- *The relay in the `things-mcp` process, or as the owner's user.* One process to compromise for everything: the Things token, the audit key and the Keychain. Rejected; the separate user is the point.
+- *Keep the Linux relay (D-015).* Still supported and still the stronger isolation. This decision adds an option; it does not replace D-015.
+
+**Consequences.**
+
+- Pro: one machine, nothing to rent. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
+- Pro: no third party sees plaintext. TLS ends on the Mac.
+- Con: the public listener now runs on the Mac. A relay compromise lands as `_thingsrelay` on the owner's Mac rather than on a separate host: it cannot read the owner's files or Keychain, but it is local to the machine, so a macOS privilege-escalation bug would be one step away. The Linux relay keeps that on another host.
+- Con: there is no macOS equivalent of the systemd sandbox in D-015 (no seccomp, no `ProtectSystem`). The separate user is the boundary.
+- Con: the Funnel hostname is public and lasts as long as the machine's name. Anyone can reach the OAuth endpoints, as with any public relay.
+- Con: when the Mac sleeps or goes offline, Claude gets a connection error rather than "Things host is not connected".
+- CLAUDE.md rule 7 is reworded: the rule is now "no listener in `things-mcp`", not "no listener on the Mac", and it names the only allowed shape for a relay on the Mac.
+
+---
+
 ## D-015 — Remote access through a Linux relay the Mac dials out to
 
 **Context.** The owner wants Claude (claude.ai, the phone app, Claude Duet) to reach Things as a custom connector. A custom connector needs a public HTTPS URL and an OAuth sign-in Claude accepts (dynamic client registration, PKCE, refresh). Things itself can only be driven from a Mac (D-008, D-014), and the owner wants the internet-facing part on Linux with the Mac opening no inbound port. Task #17 planned "HTTP transport + bearer auth" on the Mac behind Tailscale; that alone can't serve Claude's connector, which lives outside the tailnet and only speaks OAuth.

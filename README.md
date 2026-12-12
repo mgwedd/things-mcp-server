@@ -225,6 +225,29 @@ Install `deploy/com.thingsmcp.relay.plist` as a LaunchAgent, with your paths and
 
 Tailscale ACLs are worth adding: only the Mac's node may reach the relay on its agent port. Nothing needs Tailscale Funnel.
 
+### 6. Optional: remote access with only your Mac (Tailscale Funnel)
+
+The same relay can run on the Mac itself, so you need no Linux host. It runs as its own hidden user, `_thingsrelay`, which cannot read your files, Keychain or Things. Tailscale Funnel gives it a public HTTPS address and ends TLS on the Mac, so no other company sees your traffic. See D-016 in `DECISIONS.md` and the Mac-only variant in `SECURITY.md`.
+
+You need Tailscale for macOS (App Store or Standalone) with MagicDNS and HTTPS certificates on for your tailnet, and Funnel allowed for this Mac in your tailnet policy. The defaults allow it.
+
+```sh
+cd ~/src/things-mcp-server            # wherever your checkout is
+npm ci && npm run build
+deploy/macos/install-relay.sh          # asks for your password via sudo, and for a relay passphrase
+```
+
+The installer creates `_thingsrelay`, installs the relay as a LaunchDaemon and `things-mcp` as a LaunchAgent, both on loopback, and checks that the relay answers. It does not make anything public. When you are ready:
+
+```sh
+tailscale funnel --bg 8787
+curl https://<your-mac>.<tailnet>.ts.net/.well-known/oauth-protected-resource/mcp   # from off your tailnet
+```
+
+In Claude, add a custom connector with the URL `https://<your-mac>.<tailnet>.ts.net/mcp`, enter your passphrase on the relay's page and choose Allow. The first tool call may ask for Keychain access to `relay-agent-token`: choose Always Allow.
+
+To turn public access off: `tailscale funnel --https=443 off`. To remove everything: `deploy/macos/uninstall-relay.sh --purge`. If the Mac sleeps, Claude cannot reach Things until it wakes.
+
 ## Tools
 
 **Capture (no token):**

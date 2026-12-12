@@ -113,7 +113,7 @@ The recipient-equivalent for Things is the destination list/area/heading and the
 
 Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Mac.
 
-**Shape.** Claude reaches a public HTTPS relay on a Linux host. The Mac dials out to the relay's agent listener over Tailscale and long-polls for work. The Mac never accepts an inbound connection.
+**Shape.** Claude reaches a public HTTPS relay on a Linux host, or on the Mac itself (see the Mac-only variant below). `things-mcp` on the Mac dials out to the relay's agent listener (over Tailscale, or loopback when both run on the Mac) and long-polls for work. `things-mcp` never accepts an inbound connection.
 
 | Asset | Where it lives | Who can use it |
 |---|---|---|
@@ -138,6 +138,21 @@ Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Ma
 - *Consent lockout as a nuisance.* The lockout is global, so someone who registers a client and guesses wrong five times can block consent for 15 minutes. This blocks new sign-ins only; existing connections keep working.
 - *The relay's TLS edge.* Caddy and the ACME CA are trusted.
 - *Approval UI.* Claude's connector permission prompts replace Cowork's. Audit rows are still written on the Mac for every call.
+
+### Mac-only variant (D-016)
+
+The same relay can run on the Mac itself, behind Tailscale Funnel, with no Linux host. Everything above still applies, with these differences.
+
+- **Separation is by user, not by host.** The relay runs as `_thingsrelay`, a hidden user with no shell and no home. It cannot read your files, your Keychain or Things. Its code is owned by root, so it cannot change itself. `things-mcp` still runs as you and still opens no listener.
+- **TLS ends on the Mac.** Funnel's relay servers carry the encrypted stream; `tailscaled` on the Mac decrypts it and hands it to the relay on `127.0.0.1:8787`. Tailscale and Funnel are trusted in place of Caddy and the ACME CA. No other company sees plaintext. Cloudflare Tunnel was rejected because Cloudflare would.
+- **Forwarded headers.** `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` itself, replacing anything the client sent. The relay trusts forwarded headers only from loopback, so per-client rate limits work and a client cannot spoof its address.
+- **The agent link is loopback.** Any local process could connect to `127.0.0.1:8788`, so the agent token is what keeps them out, as on the tailnet.
+- **Files.** State and credentials live under `/Library/Application Support/things-relay`, in directories owned by `_thingsrelay` (0700). The relay refuses to start if a credential file is readable by every user or writable by others, or if the state directory is readable by every user.
+
+**What it does not protect against, beyond the Linux case.**
+- *A relay compromise is local.* It lands as `_thingsrelay` on the Mac that holds your data. It still cannot read your files or Keychain, but a macOS privilege-escalation bug would be one step from there. If that worries you, the Linux relay (D-015) keeps the public listener off the Mac.
+- *No sandbox beyond the user.* macOS has no counterpart to the systemd hardening the Linux unit uses.
+- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --https=443 off` when you do not need remote access.
 
 ## Out of scope
 
