@@ -335,6 +335,14 @@ else
 fi
 if launchctl print "gui/$(id -u)/$AGENT_LABEL" >/dev/null 2>&1; then
   run launchctl bootout "gui/$(id -u)/$AGENT_LABEL"
+  # bootout returns before the service is gone, and bootstrapping too early
+  # fails with "Input/output error". Wait for it to disappear.
+  if [[ "$DRY_RUN" != "1" ]]; then
+    for _ in $(seq 1 20); do
+      launchctl print "gui/$(id -u)/$AGENT_LABEL" >/dev/null 2>&1 || break
+      sleep 0.5
+    done
+  fi
 fi
 run launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
 
