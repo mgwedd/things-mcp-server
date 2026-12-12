@@ -66,6 +66,8 @@ describe("relay end to end", () => {
       maxClients: 5,
       trustProxy: "loopback",
       allowedClients: undefined,
+      serviceName: "Things",
+      consentPurpose: "read and change your Things to-dos",
     };
     relay = createRelay(config, { store: new MemoryStateStore(), disableRateLimit: true });
     publicServer.on("request", relay.publicApp);

@@ -52,6 +52,10 @@ export interface RelayOAuthOptions {
   resourceUrl: URL;
   redirectUris: string[];
   ownerPassphraseHash: string;
+  /** What the relay fronts, for the consent page; default "Things". */
+  serviceName?: string;
+  /** What a client may do, for the consent page. */
+  consentPurpose?: string;
   accessTokenTtlSec: number;
   refreshTokenTtlSec: number;
   maxClients: number;
@@ -119,6 +123,14 @@ export class RelayOAuthProvider implements OAuthServerProvider {
     this.now = opts.now ?? Date.now;
     this.allowedRedirects = new Set(opts.redirectUris.map(normalizeUri));
     this.state = opts.store.load();
+  }
+
+  /** The configured service name and purpose, for the consent page. */
+  private consentText(): { serviceName?: string; purpose?: string } {
+    return {
+      ...(this.opts.serviceName === undefined ? {} : { serviceName: this.opts.serviceName }),
+      ...(this.opts.consentPurpose === undefined ? {} : { purpose: this.opts.consentPurpose }),
+    };
   }
 
   // ------------------------------------------------------------- clients ---
@@ -235,7 +247,12 @@ export class RelayOAuthProvider implements OAuthServerProvider {
     res
       .status(200)
       .type("html")
-      .send(renderConsentPage({ pendingId, clientName: client.client_name ?? "", redirectUri: params.redirectUri }));
+      .send(renderConsentPage({
+          pendingId,
+          clientName: client.client_name ?? "",
+          redirectUri: params.redirectUri,
+          ...this.consentText(),
+        }));
   }
 
   /** Whether the consent form is locked after repeated wrong passphrases. */
@@ -264,7 +281,7 @@ export class RelayOAuthProvider implements OAuthServerProvider {
     const page = (status: number, message: string): ConsentOutcome => ({
       kind: "page",
       status,
-      html: renderConsentPage({ pendingId, clientName: p.clientName, redirectUri: p.redirectUri, message }),
+      html: renderConsentPage({ pendingId, clientName: p.clientName, redirectUri: p.redirectUri, message, ...this.consentText() }),
     });
 
     if (this.failures.length >= LOCKOUT_FAILURES) {

@@ -35,6 +35,8 @@ export interface AgentHubOptions {
   onlineGraceMs?: number;
   /** Most messages handed to one poll. */
   batchLimit?: number;
+  /** What the Mac side is called in error messages; default "Things". */
+  serviceName?: string;
   now?: () => number;
 }
 
@@ -66,6 +68,7 @@ export class AgentHub {
   private readonly onlineGraceMs: number;
   private readonly batchLimit: number;
   private readonly now: () => number;
+  private readonly serviceName: string;
 
   constructor(opts: AgentHubOptions) {
     this.requestTimeoutMs = opts.requestTimeoutMs;
@@ -73,6 +76,7 @@ export class AgentHub {
     this.onlineGraceMs = opts.onlineGraceMs ?? 10_000;
     this.batchLimit = opts.batchLimit ?? 50;
     this.now = opts.now ?? Date.now;
+    this.serviceName = opts.serviceName ?? "Things";
   }
 
   /** The Mac counts as connected while a poll is open or shortly after one. */
@@ -89,7 +93,7 @@ export class AgentHub {
     if (isJSONRPCRequest(message)) {
       const id = message.id;
       if (this.closed || !this.isOnline()) {
-        return Promise.resolve(errorResponse(id, AGENT_OFFLINE, "Things host is not connected"));
+        return Promise.resolve(errorResponse(id, AGENT_OFFLINE, `${this.serviceName} host is not connected`));
       }
       if (this.queue.length + this.pending.size >= this.queueLimit) {
         return Promise.resolve(errorResponse(id, RELAY_BUSY, "Relay is busy; try again shortly"));
@@ -99,7 +103,7 @@ export class AgentHub {
         const timer = setTimeout(() => {
           this.pending.delete(relayId);
           this.dropQueued(relayId);
-          resolve(errorResponse(id, AGENT_TIMEOUT, "Things host did not answer in time"));
+          resolve(errorResponse(id, AGENT_TIMEOUT, `${this.serviceName} host did not answer in time`));
         }, this.requestTimeoutMs);
         this.pending.set(relayId, { originalId: id, resolve, timer });
         this.enqueue({ ...message, id: relayId });

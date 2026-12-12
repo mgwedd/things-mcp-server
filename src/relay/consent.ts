@@ -11,6 +11,8 @@
 
 import type { Response } from "express";
 
+import { DEFAULT_CONSENT_PURPOSE, DEFAULT_SERVICE_NAME } from "./config.js";
+
 export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -25,6 +27,10 @@ export interface ConsentView {
   clientName: string;
   redirectUri: string;
   message?: string;
+  /** What the relay fronts; default "Things". */
+  serviceName?: string;
+  /** What the client may do; default "read and change your Things to-dos". */
+  purpose?: string;
 }
 
 /**
@@ -55,13 +61,15 @@ export function renderConsentPage(view: ConsentView): string {
   const name = escapeHtml(view.clientName.slice(0, 100) || "An unnamed app");
   const host = escapeHtml(new URL(view.redirectUri).host);
   const message = view.message ? `<p class="msg">${escapeHtml(view.message)}</p>` : "";
+  const service = escapeHtml(view.serviceName ?? DEFAULT_SERVICE_NAME);
+  const purpose = escapeHtml(view.purpose ?? DEFAULT_CONSENT_PURPOSE);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>Allow access to Things</title>
+<title>Allow access to ${service}</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5}
 input[type=password]{width:100%;padding:.5rem;font-size:1rem;box-sizing:border-box}
@@ -71,8 +79,8 @@ button{padding:.5rem 1rem;font-size:1rem;margin-right:.5rem}
 </style>
 </head>
 <body>
-<h1>Allow access to Things?</h1>
-<p><strong>${name}</strong> wants to read and change your Things to-dos through this relay.</p>
+<h1>Allow access to ${service}?</h1>
+<p><strong>${name}</strong> wants to ${purpose} through this relay.</p>
 <p class="small">If you allow it, a sign-in code goes to <strong>${host}</strong>. Only continue if you started this from Claude just now.</p>
 ${message}
 <form method="post" action="/consent" autocomplete="off">
