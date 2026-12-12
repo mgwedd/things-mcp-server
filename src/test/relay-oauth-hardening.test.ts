@@ -3,7 +3,8 @@
  *   - /mcp refuses a token issued for any other resource (RFC 8707 audience),
  *   - each relay grants its own configured scope,
  *   - a confidential client's secret is stored only as a digest and checked
- *     in constant time.
+ *     in constant time,
+ *   - a client whose redirect URI is no longer on the allowlist is cut off.
  */
 
 import { after, before, describe, it } from "node:test";
@@ -124,6 +125,24 @@ describe("client secrets at rest", () => {
   });
 });
 
+describe("redirect allowlist", () => {
+  it("drops a registered client once its redirect URI leaves the allowlist", async () => {
+    const store = new MemoryStateStore();
+    const state = emptyState();
+    state.clients["c-listed"] = confidential("c-listed", "listed-secret");
+    state.clients["c-unlisted"] = {
+      ...confidential("c-unlisted", "unlisted-secret"),
+      redirect_uris: ["https://agent.example.com/callback"],
+    } as unknown as OAuthClientInformationFull;
+    store.save(state);
+
+    const p = await provider(store);
+    assert.ok(await p.clientsStore.getClient("c-listed"));
+    assert.equal(await p.clientsStore.getClient("c-unlisted"), undefined);
+    assert.equal(p.checkClientSecret("c-unlisted", "unlisted-secret").kind, "skip");
+  });
+});
+
 describe("relay token checks over HTTP", () => {
   let server: HttpServer;
   let relay: Relay;
@@ -151,6 +170,21 @@ describe("relay token checks over HTTP", () => {
       ...confidential("c-conf", "conf-secret"),
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
+    };
+    state.clients["c-unlisted"] = {
+      client_id: "c-unlisted",
+      client_id_issued_at: 1,
+      redirect_uris: ["https://agent.example.com/callback"],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    } as unknown as OAuthClientInformationFull;
+    state.refreshTokens[sha256Hex("trr_unlisted")] = {
+      clientId: "c-unlisted",
+      familyId: "f-unlisted",
+      scopes: ["eido"],
+      resource: new URL("/mcp", base).href,
+      expiresAt: FAR,
     };
     state.refreshTokens[sha256Hex("trr_elsewhere")] = {
       clientId: "c-public",
@@ -257,6 +291,12 @@ describe("relay token checks over HTTP", () => {
     // the (absent) Mac rather than refusing it.
     const call = await mcp(tokens.access_token);
     assert.equal(call.status, 200);
+  });
+
+  it("refuses a refresh from a client whose redirect URI is off the allowlist", async () => {
+    const res = await token({ grant_type: "refresh_token", refresh_token: "trr_unlisted", client_id: "c-unlisted" });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { error: string }).error, "invalid_client");
   });
 
   it("advertises the configured scope in its resource metadata", async () => {

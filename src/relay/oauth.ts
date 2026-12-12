@@ -170,7 +170,7 @@ export class RelayOAuthProvider implements OAuthServerProvider {
    */
   checkClientSecret(clientId: unknown, presented: unknown): ClientSecretCheck {
     if (typeof clientId !== "string") return { kind: "skip" };
-    const stored = this.state.clients[clientId]?.client_secret;
+    const stored = this.liveClient(clientId)?.client_secret;
     if (!stored || typeof presented !== "string") return { kind: "skip" };
     const expected = Buffer.from(stored.slice(CLIENT_SECRET_DIGEST_PREFIX.length), "hex");
     const ok =
@@ -190,9 +190,21 @@ export class RelayOAuthProvider implements OAuthServerProvider {
 
   get clientsStore(): OAuthRegisteredClientsStore {
     return {
-      getClient: (clientId: string) => this.state.clients[clientId],
+      getClient: (clientId: string) => this.liveClient(clientId),
       registerClient: (client) => this.registerClient(client),
     };
+  }
+
+  /**
+   * A registered client, but only while every redirect URI it registered is
+   * still on THINGS_RELAY_REDIRECT_URIS. Taking a URI off that allowlist cuts
+   * off the clients that registered it: they can no longer authorize, refresh
+   * or use their access tokens.
+   */
+  private liveClient(clientId: string): OAuthClientInformationFull | undefined {
+    const client = this.state.clients[clientId];
+    if (!client) return undefined;
+    return client.redirect_uris.every((u) => this.allowedRedirects.has(normalizeUri(String(u)))) ? client : undefined;
   }
 
   private registerClient(
@@ -471,7 +483,7 @@ export class RelayOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const rec = this.access.get(sha256Hex(token));
     const nowSec = Math.floor(this.now() / 1000);
-    if (!rec || rec.expiresAt <= nowSec || !this.state.clients[rec.clientId]) {
+    if (!rec || rec.expiresAt <= nowSec || !this.liveClient(rec.clientId)) {
       throw new InvalidTokenError("invalid or expired access token");
     }
     return {
