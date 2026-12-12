@@ -9,12 +9,16 @@
  *     default), and a cap on registered clients.
  *   - A consent page that requires the owner passphrase (scrypt-hashed in
  *     config), with a lockout after repeated failures.
- *   - Opaque 256-bit tokens, stored only as SHA-256 digests.
+ *   - Opaque 256-bit tokens, stored only as SHA-256 digests. A confidential
+ *     client's secret is stored the same way and checked in constant time
+ *     (checkClientSecret), so the state file holds no usable credential.
  *   - Codes: 60 seconds, single use, bound to client, redirect URI, PKCE
  *     challenge and resource. Reuse revokes everything issued from the code.
  *   - Access tokens: 1 hour, memory only. Refresh tokens: 30 days, rotated on
  *     every use; presenting a rotated-away token revokes the whole family.
- *   - Every token is bound to the relay's /mcp resource (RFC 8707).
+ *   - Every token is bound to the relay's /mcp resource (RFC 8707), and /mcp
+ *     checks that binding (server.ts).
+ *   - One scope per relay, configurable, so two relays never grant the same one.
  */
 
 import type { Response } from "express";
@@ -36,7 +40,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 import { renderConsentPage, setConsentHeaders } from "./consent.js";
-import { randomToken, sha256Hex, verifyPassphrase } from "./crypto.js";
+import { randomToken, safeEqual, sha256, sha256Hex, verifyPassphrase } from "./crypto.js";
 import { RELAY_SCOPE } from "./config.js";
 import type { RelayStateData, StateStore } from "./store.js";
 
@@ -56,6 +60,8 @@ export interface RelayOAuthOptions {
   serviceName?: string;
   /** What a client may do, for the consent page. */
   consentPurpose?: string;
+  /** The one scope this relay grants; default RELAY_SCOPE. */
+  scope?: string;
   accessTokenTtlSec: number;
   refreshTokenTtlSec: number;
   maxClients: number;
@@ -101,6 +107,25 @@ export type ConsentOutcome =
 const ALLOWED_AUTH_METHODS = new Set(["none", "client_secret_post", "client_secret_basic"]);
 const ALLOWED_GRANTS = new Set(["authorization_code", "refresh_token"]);
 
+/**
+ * Marks a stored client secret as a digest. The SDK's client authentication
+ * compares the stored value to the request's with plain equality, so the relay
+ * checks the presented secret against the digest first and then hands the SDK
+ * the digest (checkClientSecret); a client presenting the digest itself fails
+ * that first check.
+ */
+export const CLIENT_SECRET_DIGEST_PREFIX = "sha256:";
+
+function digestSecret(secret: string): string {
+  return `${CLIENT_SECRET_DIGEST_PREFIX}${sha256Hex(secret)}`;
+}
+
+/** The outcome of checking a token or revocation request's client secret. */
+export type ClientSecretCheck =
+  | { kind: "skip" }
+  | { kind: "ok"; storedSecret: string }
+  | { kind: "invalid" };
+
 function normalizeUri(uri: string): string {
   return new URL(uri).href;
 }
@@ -109,6 +134,7 @@ export class RelayOAuthProvider implements OAuthServerProvider {
   private readonly opts: RelayOAuthOptions;
   private readonly now: () => number;
   private readonly allowedRedirects: Set<string>;
+  private readonly scope: string;
   private state: RelayStateData;
 
   private readonly pending = new Map<string, PendingConsent>();
@@ -122,7 +148,34 @@ export class RelayOAuthProvider implements OAuthServerProvider {
     this.opts = opts;
     this.now = opts.now ?? Date.now;
     this.allowedRedirects = new Set(opts.redirectUris.map(normalizeUri));
+    this.scope = opts.scope ?? RELAY_SCOPE;
     this.state = opts.store.load();
+    // State written before secrets were digested holds them in cleartext.
+    let migrated = false;
+    for (const client of Object.values(this.state.clients)) {
+      if (client.client_secret && !client.client_secret.startsWith(CLIENT_SECRET_DIGEST_PREFIX)) {
+        client.client_secret = digestSecret(client.client_secret);
+        migrated = true;
+      }
+    }
+    if (migrated) this.persist();
+  }
+
+  /**
+   * Checks the client secret on a token or revocation request before the SDK's
+   * own client authentication runs. "skip" leaves the request to the SDK (no
+   * client id, an unknown client, a public client, or no secret presented);
+   * "ok" means the secret matched and the SDK should be given storedSecret in
+   * its place; "invalid" means refuse the request.
+   */
+  checkClientSecret(clientId: unknown, presented: unknown): ClientSecretCheck {
+    if (typeof clientId !== "string") return { kind: "skip" };
+    const stored = this.state.clients[clientId]?.client_secret;
+    if (!stored || typeof presented !== "string") return { kind: "skip" };
+    const expected = Buffer.from(stored.slice(CLIENT_SECRET_DIGEST_PREFIX.length), "hex");
+    const ok =
+      stored.startsWith(CLIENT_SECRET_DIGEST_PREFIX) && expected.length === 32 && safeEqual(sha256(presented), expected);
+    return ok ? { kind: "ok", storedSecret: stored } : { kind: "invalid" };
   }
 
   /** The configured service name and purpose, for the consent page. */
@@ -176,12 +229,16 @@ export class RelayOAuthProvider implements OAuthServerProvider {
       grant_types: grants,
       response_types: ["code"],
       token_endpoint_auth_method: method,
-      scope: RELAY_SCOPE,
+      scope: this.scope,
       // A secret that silently expired would break refresh for a long-lived
       // connector. Refresh-token lifetime already bounds the grant.
       ...(client.client_secret ? { client_secret_expires_at: 0 } : {}),
     } as OAuthClientInformationFull;
-    this.state.clients[registered.client_id] = registered;
+    // Store only the secret's digest; the client gets the secret once, in the
+    // registration response.
+    this.state.clients[registered.client_id] = registered.client_secret
+      ? { ...registered, client_secret: digestSecret(registered.client_secret) }
+      : registered;
     this.persist();
     return registered;
   }
@@ -216,11 +273,11 @@ export class RelayOAuthProvider implements OAuthServerProvider {
   }
 
   private resolveScopes(scopes: string[] | undefined): string[] {
-    if (!scopes || scopes.length === 0) return [RELAY_SCOPE];
-    if (!scopes.every((s) => s === RELAY_SCOPE)) {
-      throw new InvalidScopeError(`only the "${RELAY_SCOPE}" scope is available`);
+    if (!scopes || scopes.length === 0) return [this.scope];
+    if (!scopes.every((s) => s === this.scope)) {
+      throw new InvalidScopeError(`only the "${this.scope}" scope is available`);
     }
-    return [RELAY_SCOPE];
+    return [this.scope];
   }
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {

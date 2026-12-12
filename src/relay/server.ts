@@ -19,11 +19,12 @@ import express, { type NextFunction, type Request, type Response } from "express
 
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
+import { InvalidClientError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { hostHeaderValidation } from "@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isJSONRPCErrorResponse, isJSONRPCRequest, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 
-import { RELAY_SCOPE, type RelayConfig } from "./config.js";
+import type { RelayConfig } from "./config.js";
 import { setConsentHeaders } from "./consent.js";
 import { safeEqual, sha256 } from "./crypto.js";
 import { AGENT_OFFLINE, AGENT_TIMEOUT, AgentHub, RELAY_BUSY } from "./hub.js";
@@ -109,6 +110,7 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
     ownerPassphraseHash: config.ownerPassphraseHash,
     serviceName: config.serviceName,
     consentPurpose: config.consentPurpose,
+    scope: config.scope,
     accessTokenTtlSec: config.accessTokenTtlSec,
     refreshTokenTtlSec: config.refreshTokenTtlSec,
     maxClients: config.maxClients,
@@ -139,6 +141,23 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
   publicApp.use(hostHeaderValidation([config.publicUrl.hostname]));
   publicApp.use(securityHeaders);
 
+  // The stored client secret is a digest, so check the presented secret here,
+  // in constant time, and hand the SDK's own client authentication the digest.
+  publicApp.post(
+    ["/token", "/revoke"],
+    express.urlencoded({ extended: false, limit: "16kb" }),
+    (req: Request, res: Response, next: NextFunction) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const check = provider.checkClientSecret(body.client_id, body.client_secret);
+      if (check.kind === "invalid") {
+        res.status(400).json(new InvalidClientError("Invalid client_secret").toResponseObject());
+        return;
+      }
+      if (check.kind === "ok") body.client_secret = check.storedSecret;
+      next();
+    },
+  );
+
   const rateLimit = opts.disableRateLimit ? { rateLimit: false as const } : {};
   publicApp.use(
     mcpAuthRouter({
@@ -146,7 +165,7 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
       issuerUrl: config.publicUrl,
       baseUrl: config.publicUrl,
       resourceServerUrl: config.resourceUrl,
-      scopesSupported: [RELAY_SCOPE],
+      scopesSupported: [config.scope],
       resourceName: `${config.serviceName} (via relay)`,
       authorizationOptions: { ...rateLimit },
       tokenOptions: { ...rateLimit },
@@ -188,8 +207,11 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
 
   const bearer = requireBearerAuth({
     verifier: provider,
-    requiredScopes: [RELAY_SCOPE],
+    requiredScopes: [config.scope],
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(config.resourceUrl),
+    // RFC 8707 audience check: a token issued for any other resource is refused,
+    // not just one this relay never issued.
+    expectedResource: config.resourceUrl,
   });
 
   publicApp.post("/mcp", bearer, express.json({ limit: "1mb" }), async (req, res) => {

@@ -30,6 +30,9 @@
  *                               mistaken for this one's.
  *   THINGS_RELAY_CONSENT_PURPOSE  what the client may do, finishing "wants to ... through
  *                               this relay"; default "read and change your Things to-dos".
+ *   THINGS_RELAY_SCOPE          the one OAuth scope this relay grants and /mcp requires;
+ *                               default "things". A second relay sets its own, so its
+ *                               metadata and tokens never claim to be this one's.
  *
  * A listen address may name a network interface instead of an IP, as
  * "@eth0:8787". The relay binds that interface's first IPv4 address. This is
@@ -57,6 +60,7 @@ export const DEFAULT_REDIRECT_URIS = [
   "https://claude.com/api/mcp/auth_callback",
 ];
 
+/** The scope a relay grants when THINGS_RELAY_SCOPE is unset. */
 export const RELAY_SCOPE = "things";
 
 export const DEFAULT_SERVICE_NAME = "Things";
@@ -84,6 +88,8 @@ export interface RelayConfig {
   serviceName: string;
   /** What a client may do, as the consent page says it. */
   consentPurpose: string;
+  /** The one OAuth scope this relay grants and /mcp requires. */
+  scope: string;
   ownerPassphraseHash: string;
   /** SHA-256 of the Mac's agent token. */
   agentTokenHash: Buffer;
@@ -265,6 +271,19 @@ export function parseConsentPurpose(raw: string | undefined): string {
   return parseDisplayText(raw, DEFAULT_CONSENT_PURPOSE, "THINGS_RELAY_CONSENT_PURPOSE", 120);
 }
 
+/**
+ * The relay's OAuth scope: one RFC 6749 scope token, kept to a plain name so it
+ * reads cleanly in metadata and on a client's consent screen.
+ */
+export function parseScope(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === "") return RELAY_SCOPE;
+  const value = raw.trim();
+  if (!/^[a-z][a-z0-9_.:-]{0,39}$/.test(value)) {
+    throw new Error("THINGS_RELAY_SCOPE must be 1-40 characters: a lowercase letter, then a-z, 0-9, _ . : -");
+  }
+  return value;
+}
+
 export function parseAgentTokenHash(raw: string): Buffer {
   const hex = raw.trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(hex)) {
@@ -337,6 +356,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     allowedClients: parseAllowedClients(env.THINGS_RELAY_ALLOWED_CLIENTS),
     serviceName: parseServiceName(env.THINGS_RELAY_SERVICE_NAME),
     consentPurpose: parseConsentPurpose(env.THINGS_RELAY_CONSENT_PURPOSE),
+    scope: parseScope(env.THINGS_RELAY_SCOPE),
     ownerPassphraseHash,
     agentTokenHash,
     accessTokenTtlSec: 60 * 60,

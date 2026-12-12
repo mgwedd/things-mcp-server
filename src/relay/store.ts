@@ -6,11 +6,9 @@
  * are NOT persisted: they are short-lived and kept in memory only, so a relay
  * restart costs one refresh, never a re-consent.
  *
- * Refresh tokens are stored as SHA-256 digests. Registered clients are stored
- * as the SDK returns them, which includes a confidential client's
- * client_secret in cleartext: the SDK's client authentication compares it
- * directly. A client secret alone grants nothing here; every grant also needs
- * the owner's passphrase at the consent page.
+ * Refresh tokens are stored as SHA-256 digests, and so is a confidential
+ * client's client_secret (marked "sha256:"; oauth.ts checks it), so the file
+ * holds no token or secret a reader could present.
  */
 
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
@@ -68,7 +66,7 @@ export class FileStateStore implements StateStore {
 
   constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // Refresh-token hashes and client secrets live here. A directory that was
+    // Refresh-token and client-secret digests live here. A directory that was
     // made earlier with a looser mode is refused rather than silently used.
     assertOwnerOnly(dir, "relay state directory");
     this.file = join(dir, "relay-state.json");

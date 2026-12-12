@@ -233,6 +233,7 @@ describe("relay in the container: one trusted hop and Anthropic's ranges", () =>
       allowedClients: parseAllowedClients(ANTHROPIC),
       serviceName: "Things",
       consentPurpose: "read and change your Things to-dos",
+      scope: "things",
     };
     relay = createRelay(config, { store: new MemoryStateStore() });
     server.on("request", relay.publicApp);

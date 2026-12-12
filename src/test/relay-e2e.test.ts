@@ -68,6 +68,7 @@ describe("relay end to end", () => {
       allowedClients: undefined,
       serviceName: "Things",
       consentPurpose: "read and change your Things to-dos",
+      scope: "things",
     };
     relay = createRelay(config, { store: new MemoryStateStore(), disableRateLimit: true });
     publicServer.on("request", relay.publicApp);

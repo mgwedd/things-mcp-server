@@ -181,6 +181,7 @@ describe("relay on the Mac: behind Tailscale Funnel", () => {
       allowedClients: undefined,
       serviceName: "Things",
       consentPurpose: "read and change your Things to-dos",
+      scope: "things",
     };
     // Rate limits stay on here: the point is to see that they key on the
     // forwarded client address, not on tailscaled's loopback connection.
