@@ -6,6 +6,8 @@
  *   - "allow"   — execute normally (chat client's approval UI may still gate)
  *   - "dry-run" — return what would happen (URL constructed, not fired)
  *   - "deny"    — reject the call
+ *   - "confirm" — ask the owner on the Mac first, in a dialog; run only if
+ *                 they click Allow (DECISIONS.md D-017)
  *
  * Rate limits are evaluated per-tool, sliding window.
  */
@@ -16,7 +18,9 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 
-export type Decision = "allow" | "dry-run" | "deny";
+export type Decision = "allow" | "dry-run" | "deny" | "confirm";
+
+export const DECISIONS: readonly Decision[] = ["allow", "dry-run", "deny", "confirm"];
 
 export interface RateLimit {
   count: number;
@@ -65,6 +69,11 @@ export function loadPolicy(): Policy {
 
   cachedPolicy = normalize(merged);
   return cachedPolicy;
+}
+
+/** The embedded default policy alone, without the owner's override. */
+export function loadDefaultPolicy(): Policy {
+  return normalize(readYaml(DEFAULT_PATH) ?? { tools: {} });
 }
 
 export function reloadPolicy(): Policy {
@@ -126,10 +135,10 @@ function normalize(raw: RawPolicy): Policy {
   return { tools, default: defaultPolicy };
 }
 
-function normalizeTool(raw: RawToolPolicy | undefined): ToolPolicy | undefined {
+export function normalizeTool(raw: RawToolPolicy | undefined): ToolPolicy | undefined {
   if (!raw) return undefined;
   const decision = (raw.decision ?? "allow") as Decision;
-  if (decision !== "allow" && decision !== "dry-run" && decision !== "deny") {
+  if (!DECISIONS.includes(decision)) {
     throw new Error(`Invalid policy decision: ${decision}`);
   }
   const policy: ToolPolicy = { decision };

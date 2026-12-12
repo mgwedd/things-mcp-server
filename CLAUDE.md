@@ -31,16 +31,18 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `src/relay/*.ts` | The relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Runs on Linux or on the Mac as its own user. Cross-platform, no Things code |
 | `src/scripts/relay-token.ts` | `things-relay-token` — creates the Mac's agent token in Keychain, prints only its hash |
 | `deploy/` | systemd unit and Caddyfile for the Linux relay, LaunchAgent for the Mac |
-| `deploy/macos/` | Mac-only relay (D-016): Dockerfile and compose file for the hardened relay container, install and uninstall scripts, LaunchAgent for things-mcp dialing `127.0.0.1`, LaunchAgent starting the relay's Colima VM at login |
-| `src/tools/index.ts` | Tool registry + `executeTool()` wrapper with policy + audit |
-| `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot) |
+| `deploy/macos/` | Mac-only relay (D-016): Dockerfile and compose file for the hardened relay container, install and uninstall scripts, LaunchAgent for things-mcp dialing `127.0.0.1`, the VM watchdog LaunchAgent (`relay-watchdog.sh`, every 60 s, D-018), `relay-status.sh`, `relay-memory.sh`, `relay-logs.sh` |
+| `src/tools/index.ts` | Tool registry (`TOOLS`, each with a tier), `executeTool()` / `runWithPolicy()` with policy, owner confirmation and audit, `toolAdvertisement()` |
+| `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot, manage: areas, tags, status changes, deletes) |
 | `src/things-url.ts` | URL builders for `things:///` commands, percent encoding |
 | `src/applescript.ts` | AppleScript bridge for reads; shared `AS_HELPERS` block + per-query scripts |
+| `src/applescript-write.ts` | AppleScript for what the URL scheme cannot do: deletes, empty Trash, areas, tags, log completed (D-017) |
+| `src/confirm.ts` | Owner dialog on the Mac for the `confirm` policy decision (D-017) |
 | `src/keychain.ts` | Generic Keychain accessor; two secrets: `auth-token` (user-set), `audit-key` (auto-gen) |
 | `src/audit.ts` | SQLite-backed append-only log with field-level AES-256-GCM on sensitive columns |
 | `src/crypto.ts` | AES-256-GCM helpers used by audit |
 | `src/redact.ts` | Pre-encryption redaction (titles/notes → sha256+len before they reach the log) |
-| `src/policy.ts` | Policy loader (YAML), per-tool decisions + rate limits |
+| `src/policy.ts` | Policy loader (YAML), per-tool decisions (`allow`, `dry-run`, `deny`, `confirm`) + rate limits |
 | `src/snapshot.ts` | In-memory TTL cache (60s) over Areas/Tags/Projects for hot reads |
 | `src/types.ts` | Zod schemas for all tool inputs |
 | `src/scripts/audit-view.ts` | `things-audit` CLI — decrypted log viewer |
@@ -88,7 +90,7 @@ These are not preferences — they're load-bearing for the threat model.
 2. **Never store cleartext titles/notes in the audit log.** Run `redactArgs()` before encryption, always. The redaction layer is defense in depth — even if the audit-key leaks, content bodies are only sha256-hashes.
 3. **Never read the Things SQLite store directly.** Use AppleScript (the supported surface). Direct SQLite requires Full Disk Access and grants the MCP read access to the user's entire home directory — a significant blast-radius regression.
 4. **Never bypass `executeTool()`.** Every tool call must pass through it to get policy + audit. New tools register in the `TOOLS` array in `src/tools/index.ts`; don't add side-channel dispatchers.
-5. **Never weaken the capture/reorganize/read tier split.** The token requirement on reorganize tools is the structural guarantee that a runaway capture flow can't escalate to mutating existing data.
+5. **Never weaken the capture/reorganize/read tier split.** The token requirement on reorganize tools is the structural guarantee that a runaway capture flow can't escalate to mutating existing data. Destructive tools require the token too, and never default to `allow` (D-017); `src/test/tool-registry.test.ts` enforces both.
 6. **Never set the Keychain item ACL to "allow all apps"** (`-A` flag). Each Keychain item is whitelisted to a specific binary path; that's the access control. Defaults are correct.
 7. **Never use HTTP transport without bearer-token auth.** Remote access goes through the relay (D-015, D-016): the public `/mcp` endpoint requires an OAuth access token bound to the resource, and the outbound agent link requires its own Keychain-held bearer token even on loopback or Tailscale, because defense in depth. Never add an inbound listener to `things-mcp` (the process that holds the Things token, the audit key and Keychain access). The relay may run on the Mac only in the hardened container from `deploy/macos/` (non-root, read-only root, all capabilities dropped, no-new-privileges, no host mounts, ports published on `127.0.0.1` only), in a VM that shares no host folders, and only behind an ingress that ends TLS on the Mac (Tailscale Funnel), never a proxy that decrypts traffic elsewhere. Never bind the relay's agent listener to anything but a tailnet or loopback address, or the container's own interface when published on loopback only; never set the relay's trust proxy to `true`, and never import Things, AppleScript, Keychain or audit code into `src/relay/`.
 

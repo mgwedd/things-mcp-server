@@ -15,12 +15,14 @@ ARG NODE_IMAGE=node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src
-COPY package.json package-lock.json tsconfig.json ./
+COPY package.json package-lock.json tsconfig.json tsconfig.relay.json ./
 # No install scripts: the relay needs nothing native, and better-sqlite3
 # (things-mcp's audit log) is never loaded here.
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY src ./src
-RUN npx tsc && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
+# Compile the relay alone: the whole project peaks near 260 MiB in tsc, the
+# relay near 160 MiB, and the build shares the VM's memory with Docker.
+RUN npx tsc -p tsconfig.relay.json && npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
