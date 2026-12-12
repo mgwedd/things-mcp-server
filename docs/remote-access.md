@@ -57,6 +57,8 @@ deploy/macos/install-relay.sh
 
 It starts a Colima VM for the relay (1 CPU, 512 MiB, 10 GiB disk) and a LaunchAgent that starts it at login, builds and starts the relay container, sets up the token and passphrase, and installs the `things-mcp` LaunchAgent. It then asks, defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. Options: `--public-url`, `--rotate-token`, `--change-passphrase`, `--no-ip-allowlist`; `DRY_RUN=1` prints instead of changing anything.
 
+After a `git pull`, pick up the new code in the running agent with `deploy/macos/update-agent.sh`: it runs `npm ci` and the build, then restarts the `things-mcp` LaunchAgent. A failed build leaves the running agent as it was. When the relay is [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), its `deploy/macos/update.sh` runs this for you.
+
 Funnel ([CLI reference](https://tailscale.com/docs/reference/tailscale-cli/funnel)):
 
 ```sh
