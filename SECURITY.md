@@ -155,7 +155,7 @@ The same relay can run on the Mac itself, in a container, behind Tailscale Funne
 - *A relay compromise is local.* It lands in the container on the Mac that holds your data. It cannot see your files or Keychain, but a container or VM escape bug would be one step from there. If that worries you, the Linux relay (D-015) keeps the public listener off the Mac.
 - *Local processes and forwarded headers.* A process on the Mac that talks to `127.0.0.1:27481` directly can set its own `X-Forwarded-For` and so pass the allowlist. It still needs the passphrase or a token for anything that matters.
 - *The allowlist is shared.* Anthropic's ranges carry every Anthropic customer's connector calls. Someone who adds your URL as a connector in their own Claude account gets past the allowlist and can still trigger the consent lockout. They still cannot connect without your passphrase.
-- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --bg 27481 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
+- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --https=443 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
 
 ## Out of scope
 

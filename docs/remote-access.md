@@ -60,14 +60,14 @@ It starts a Colima VM for the relay (1 CPU, 512 MiB, 10 GiB disk) and a LaunchAg
 Funnel ([CLI reference](https://tailscale.com/docs/reference/tailscale-cli/funnel)):
 
 ```sh
-tailscale funnel --bg 27481         # on, survives restarts
+tailscale funnel --bg --https=443 27481   # on, survives restarts
 tailscale funnel status
-tailscale funnel --bg 27481 off     # off; "tailscale funnel reset" clears all Funnel settings
+tailscale funnel --https=443 off          # off; "tailscale funnel reset" clears all Funnel settings
 ```
 
 The host ports are 27481 (public, for Funnel) and 23917 (agent link), on `127.0.0.1` only. If either is taken, set `RELAY_PUBLIC_PORT` or `RELAY_AGENT_PORT` before running the installer and the uninstaller.
 
-By default the relay answers only Anthropic's published outbound addresses, except the consent pages your browser opens. If Claude can't connect and the relay log shows `not in THINGS_RELAY_ALLOWED_CLIENTS`, re-run with `--no-ip-allowlist`.
+By default the relay answers only Anthropic's published outbound addresses, except the consent pages your browser opens. If Claude can't connect and the relay log (`deploy/macos/relay-logs.sh`, add `--follow` to watch it) shows `not in THINGS_RELAY_ALLOWED_CLIENTS`, re-run with `--no-ip-allowlist`.
 
 Things answers only while you're logged in and the Mac is awake. On power, `sudo pmset -c sleep 0` stops idle sleep and still lets the screen turn off.
 

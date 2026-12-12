@@ -52,17 +52,19 @@ if [[ -z "$TAILSCALE" && -x /Applications/Tailscale.app/Contents/MacOS/Tailscale
 fi
 export TAILSCALE_BE_CLI=1
 
-# Funnel: "add off to the end of the original command, with the same flags"
-# (https://tailscale.com/docs/reference/tailscale-cli/funnel).
+# Funnel: "add off to the end of the command you used to turn it on"; the
+# target is optional and the flags are required
+# (https://tailscale.com/docs/reference/tailscale-cli/funnel). The installer
+# turns it on with --https=443, which is also what Tailscale itself prints.
 if [[ -n "$TAILSCALE" ]] && "$TAILSCALE" funnel status 2>/dev/null | grep -q "127.0.0.1:$PUBLIC_PORT"; then
   answer=""
   if [[ "$DRY_RUN" != "1" && -t 0 ]]; then read -r -p "Turn off Tailscale Funnel for the relay? [y/N] " answer; fi
   if [[ "$answer" =~ ^([yY]|[yY][eE][sS])$ ]]; then
-    run "$TAILSCALE" funnel --bg $PUBLIC_PORT off || {
+    run "$TAILSCALE" funnel --https=443 off || {
       echo "uninstall-relay: that did not turn Funnel off; '$TAILSCALE funnel reset' clears all of this Mac's Funnel settings" >&2
     }
   else
-    echo "Funnel left on. It forwards to nothing once the relay stops; turn it off with: $TAILSCALE funnel --bg $PUBLIC_PORT off" >&2
+    echo "Funnel left on. It forwards to nothing once the relay stops; turn it off with: $TAILSCALE funnel --https=443 off" >&2
   fi
 fi
 

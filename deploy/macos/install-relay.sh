@@ -353,7 +353,7 @@ if [[ "$DRY_RUN" != "1" ]]; then
     if [[ "$agent" == "401" && ( "$public" == "200" || "$public" == "403" ) ]]; then ok=1; break; fi
     sleep 1
   done
-  [[ "$ok" == "1" ]] || die "the relay did not answer; see: DOCKER_HOST=$DOCKER_HOST ${COMPOSE_CMD[*]} -f $COMPOSE logs relay"
+  [[ "$ok" == "1" ]] || die "the relay did not answer; see its log: deploy/macos/relay-logs.sh"
 fi
 
 # ------------------------------------------------------ 7. always on
@@ -367,7 +367,7 @@ elif [[ -n "$TAILSCALE" ]]; then
   printf '%s\n' "TLS ends on this Mac; Tailscale's servers only pass the encrypted traffic along." >&2
   printf '%s\n' "The first time, Tailscale may print a link to approve Funnel for your tailnet; open it, approve, and the command carries on." >&2
   if ask "Turn on Funnel now?"; then
-    run "$TAILSCALE" funnel --bg "$PUBLIC_PORT"
+    run "$TAILSCALE" funnel --bg --https=443 "$PUBLIC_PORT"
     FUNNEL_ON=1
   fi
 fi
@@ -398,7 +398,7 @@ else
 
 Nothing is public yet. When you want Claude to reach it:
 
-  ${TAILSCALE:-tailscale} funnel --bg $PUBLIC_PORT
+  ${TAILSCALE:-tailscale} funnel --bg --https=443 $PUBLIC_PORT
 
 then add a custom connector in Claude with the URL $PUBLIC_URL/mcp
 EOF
@@ -408,8 +408,8 @@ cat >&2 <<EOF
 The VM and the relay start again by themselves at login.
 
 Funnel status:            ${TAILSCALE:-tailscale} funnel status
-Turn public access off:   ${TAILSCALE:-tailscale} funnel --bg $PUBLIC_PORT off
-Relay log:                DOCKER_HOST=$DOCKER_HOST ${COMPOSE_CMD[*]} -f $COMPOSE logs relay
+Turn public access off:   ${TAILSCALE:-tailscale} funnel --https=443 off
+Relay log:                deploy/macos/relay-logs.sh
 things-mcp log:           ~/Library/Logs/things-mcp-relay.log
 VM log:                   ~/Library/Logs/things-relay-colima.log
 Remove everything:        deploy/macos/uninstall-relay.sh --purge
