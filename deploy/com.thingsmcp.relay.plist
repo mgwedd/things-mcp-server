@@ -6,7 +6,22 @@
   It must be a LaunchAgent (per-user, in the GUI session), not a
   LaunchDaemon: AppleScript to Things and the Keychain need the user session.
 
-  Install: copy to ~/Library/LaunchAgents/, fix the node and repo paths, then
+  Before installing, replace:
+    - YOU           your macOS username
+    - the node path a Node 22 binary (.nvmrc). better-sqlite3 is built for
+                    Node 22, so do not use a newer Homebrew node. Pin the
+                    exact version; update it here when you change versions.
+    - the repo path a durable checkout that has been built (npm ci, then
+                    npm rebuild better-sqlite3, then npm run build). Not a
+                    throwaway worktree.
+    - 100.64.0.10   the relay's tailnet IP (tailscale ip -4 on the relay)
+
+  Install:
+    mkdir -p ~/Library/Logs
+    cp deploy/com.thingsmcp.relay.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.thingsmcp.relay.plist
+  Reload after editing:
+    launchctl bootout gui/$(id -u)/com.thingsmcp.relay
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.thingsmcp.relay.plist
 -->
 <plist version="1.0">
@@ -15,9 +30,11 @@
 	<string>com.thingsmcp.relay</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/opt/homebrew/bin/node</string>
-		<string>/Users/YOU/src/things-mcp-server/dist/index.js</string>
+		<string>/Users/YOU/.nvm/versions/node/v22.22.0/bin/node</string>
+		<string>/Users/YOU/dev/things-mcp-server/dist/index.js</string>
 	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/YOU/dev/things-mcp-server</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<!-- The relay's tailnet address and agent port. -->
@@ -26,10 +43,16 @@
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
+	<!-- Restart if it exits, but wait 30s so a fatal config error (for example
+	     a missing Keychain token) does not respawn in a tight loop. -->
 	<key>KeepAlive</key>
 	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
 	<key>ProcessType</key>
 	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Users/YOU/Library/Logs/things-mcp-relay.log</string>
 	<key>StandardErrorPath</key>
 	<string>/Users/YOU/Library/Logs/things-mcp-relay.log</string>
 </dict>
