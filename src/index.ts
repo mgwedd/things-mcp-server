@@ -8,67 +8,20 @@
  *     agent listener and serve remote MCP clients through it. The Mac opens
  *     no inbound port. See DECISIONS.md D-015.
  *
- * Tools are registered from src/tools/. Every call passes through executeTool()
- * which applies policy and writes an audit row.
+ * The server itself lives in src/server.ts. Tools are registered from
+ * src/tools/. Every call passes through executeTool() which applies policy
+ * and writes an audit row.
  */
 
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  type Tool,
-} from "@modelcontextprotocol/sdk/types.js";
 
 import { closeAuditDb } from "./audit.js";
 import { clearSecretCache, getRelayAgentToken } from "./keychain.js";
-import { getToolPolicy, reloadPolicy } from "./policy.js";
 import { RelayClientTransport, validateRelayUrl } from "./relay-transport.js";
-import { executeTool, toolAdvertisement, TOOLS } from "./tools/index.js";
+import { createServer, reloadPolicyFor } from "./server.js";
 
-const server = new Server(
-  {
-    name: "things-mcp-server",
-    version: "0.1.0",
-  },
-  {
-    capabilities: {
-      tools: {},
-    },
-  },
-);
-
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  const tools: Tool[] = TOOLS.map((t) => toolAdvertisement(t, getToolPolicy(t.name).decision));
-  return { tools };
-});
-
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  const result = await executeTool(name, args ?? {});
-
-  if (!result.ok) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: `Error: ${result.error ?? "unknown error"} (policy: ${result.policyDecision})`,
-        },
-      ],
-    };
-  }
-
-  return {
-    content: [
-      {
-        type: "text",
-        text: JSON.stringify(result.data, null, 2),
-      },
-    ],
-  };
-});
+const server = createServer();
 
 // ----------------------------- lifecycle -----------------------------------
 
@@ -86,13 +39,19 @@ async function main(): Promise<void> {
   await server.connect(transport);
 
   // SIGHUP → reload policy without restart.
+  // A reload can turn tools off or on, so connected clients are told the
+  // tool list changed and can list it again.
   process.on("SIGHUP", () => {
-    try {
-      reloadPolicy();
-      process.stderr.write("things-mcp: policy reloaded\n");
-    } catch (err) {
-      process.stderr.write(`things-mcp: policy reload failed: ${err instanceof Error ? err.message : err}\n`);
-    }
+    reloadPolicyFor(server).then(
+      (result) =>
+        process.stderr.write(
+          result.announced
+            ? "things-mcp: policy reloaded\n"
+            : `things-mcp: policy reloaded, but clients were not told (${result.error})\n`,
+        ),
+      (err: unknown) =>
+        process.stderr.write(`things-mcp: policy reload failed: ${err instanceof Error ? err.message : err}\n`),
+    );
   });
 
   // Graceful shutdown: zero all cached secrets, close the audit DB.
