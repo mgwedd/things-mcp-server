@@ -1,14 +1,18 @@
 /**
  * Relay configuration, read from the environment and from credential files.
  *
- * The relay is the Linux half of the split deployment (see DECISIONS.md D-015).
- * It never loads Things code, the Keychain or the audit DB: those stay on the
- * Mac, which dials out to the relay's agent listener.
+ * The relay is the internet-facing half of the split deployment (DECISIONS.md
+ * D-015, D-016). It runs on a Linux host, or on the Mac itself as its own
+ * user. Either way it never loads Things code, the Keychain or the audit DB:
+ * those stay with the owner's things-mcp process, which dials out to the
+ * relay's agent listener.
  *
  * Environment:
  *   THINGS_RELAY_PUBLIC_URL     https origin Claude reaches, e.g. https://things.example.com
- *   THINGS_RELAY_LISTEN         public listener, default 127.0.0.1:8787 (put Caddy in front)
- *   THINGS_RELAY_AGENT_LISTEN   agent listener for the Mac, required; the relay's tailnet IP
+ *   THINGS_RELAY_LISTEN         public listener, default 127.0.0.1:8787 (Caddy or
+ *                               Tailscale Funnel in front)
+ *   THINGS_RELAY_AGENT_LISTEN   agent listener for the Mac, required: the relay's tailnet IP
+ *                               on Linux, or 127.0.0.1 when the relay runs on the Mac
  *   THINGS_RELAY_STATE_DIR      where clients and refresh tokens persist; defaults to
  *                               $STATE_DIRECTORY (systemd StateDirectory=)
  *   THINGS_RELAY_CREDENTIALS_DIR  directory holding the two hash files; defaults to
@@ -18,9 +22,13 @@
  * Credential files (hashes only, never the secrets themselves):
  *   owner-passphrase-hash   output of `things-relay hash-passphrase`
  *   agent-token-hash        hex SHA-256 printed by `things-relay-token` on the Mac
+ *
+ * Neither file may be readable by every user (a hash can be attacked
+ * offline) or writable by anyone but its owner (that would let them choose
+ * the passphrase).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 
@@ -120,12 +128,33 @@ export function parseAgentTokenHash(raw: string): Buffer {
   return Buffer.from(hex, "hex");
 }
 
+/**
+ * Refuse a path that every user can read, or that anyone but its owner can
+ * write. Group read is allowed: systemd may grant the service its credentials
+ * through the group bits, and on the Mac the group is the relay's own.
+ * Skipped on Windows, which has no POSIX modes.
+ */
+export function assertOwnerOnly(path: string, what: string, platform: NodeJS.Platform = process.platform): void {
+  if (platform === "win32") return;
+  const mode = statSync(path).mode & 0o777;
+  if ((mode & 0o026) !== 0) {
+    throw new Error(
+      `${what} ${path} is open to other users (mode ${mode.toString(8).padStart(3, "0")}); ` +
+        "make it private (chmod 600 for a file, 700 for a directory)",
+    );
+  }
+}
+
 function readCredential(dir: string, name: string): string {
+  const path = join(dir, name);
+  let raw: string;
   try {
-    return readFileSync(join(dir, name), "utf8");
+    raw = readFileSync(path, "utf8");
   } catch (err) {
     throw new Error(`cannot read credential "${name}" from ${dir}: ${err instanceof Error ? err.message : err}`);
   }
+  assertOwnerOnly(path, `credential "${name}"`);
+  return raw;
 }
 
 export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -135,7 +164,10 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
 
   const agentRaw = env.THINGS_RELAY_AGENT_LISTEN;
   if (!agentRaw) {
-    throw new Error("THINGS_RELAY_AGENT_LISTEN is required (the relay's tailnet address, e.g. 100.x.y.z:8788)");
+    throw new Error(
+      "THINGS_RELAY_AGENT_LISTEN is required (the relay's tailnet address, e.g. 100.x.y.z:8788, " +
+        "or 127.0.0.1:8788 when the relay runs on the Mac)",
+    );
   }
 
   const stateDir = env.THINGS_RELAY_STATE_DIR ?? env.STATE_DIRECTORY?.split(":")[0];

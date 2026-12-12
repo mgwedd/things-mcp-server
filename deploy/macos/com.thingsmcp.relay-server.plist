@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchDaemon for the relay when it runs on the Mac itself (DECISIONS.md D-016).
+
+  It runs as _thingsrelay, a hidden user with no shell, no home and no access
+  to the owner's files, Keychain or Things. The code it runs lives under
+  /usr/local/lib/things-relay, owned by root, so the relay cannot change it.
+  Both listeners bind to loopback: Tailscale Funnel reaches the public one,
+  and things-mcp (a LaunchAgent in the owner's session) reaches the agent one.
+
+  install-relay.sh fills in @NODE@ and @PUBLIC_URL@ and installs this as
+  /Library/LaunchDaemons/com.thingsmcp.relay-server.plist.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.thingsmcp.relay-server</string>
+	<key>UserName</key>
+	<string>_thingsrelay</string>
+	<key>GroupName</key>
+	<string>_thingsrelay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NODE@</string>
+		<string>/usr/local/lib/things-relay/dist/relay/cli.js</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>NODE_ENV</key>
+		<string>production</string>
+		<key>THINGS_RELAY_PUBLIC_URL</key>
+		<string>@PUBLIC_URL@</string>
+		<key>THINGS_RELAY_LISTEN</key>
+		<string>127.0.0.1:8787</string>
+		<key>THINGS_RELAY_AGENT_LISTEN</key>
+		<string>127.0.0.1:8788</string>
+		<key>THINGS_RELAY_STATE_DIR</key>
+		<string>/Library/Application Support/things-relay/state</string>
+		<key>THINGS_RELAY_CREDENTIALS_DIR</key>
+		<string>/Library/Application Support/things-relay/credentials</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/var/empty</string>
+	<!-- 077 in octal: files the relay creates are owner-only. -->
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/things-relay/relay.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/things-relay/relay.log</string>
+</dict>
+</plist>

@@ -18,6 +18,8 @@ import { join } from "node:path";
 
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
+import { assertOwnerOnly } from "./config.js";
+
 export interface RefreshRecord {
   clientId: string;
   familyId: string;
@@ -66,6 +68,9 @@ export class FileStateStore implements StateStore {
 
   constructor(private readonly dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Refresh-token hashes and client secrets live here. A directory that was
+    // made earlier with a looser mode is refused rather than silently used.
+    assertOwnerOnly(dir, "relay state directory");
     this.file = join(dir, "relay-state.json");
   }
 

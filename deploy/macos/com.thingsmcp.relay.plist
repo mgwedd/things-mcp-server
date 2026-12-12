@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent for things-mcp in relay mode when the relay runs on the same
+  Mac (DECISIONS.md D-016). It dials the relay's agent listener on loopback.
+  It must be a LaunchAgent, in the owner's GUI session: AppleScript to Things
+  and the Keychain need it.
+
+  install-relay.sh fills in @NODE@, @REPO@ and @HOME@ and installs this as
+  ~/Library/LaunchAgents/com.thingsmcp.relay.plist.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.thingsmcp.relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NODE@</string>
+		<string>@REPO@/dist/index.js</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>THINGS_MCP_RELAY_URL</key>
+		<string>http://127.0.0.1:8788</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/things-mcp-relay.log</string>
+</dict>
+</plist>
