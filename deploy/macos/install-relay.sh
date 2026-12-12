@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Install the Things relay on this Mac, in a hardened container
-# (DECISIONS.md D-016). No Linux host needed.
+# Install the Things relay on this Mac, in a hardened container inside a
+# small Colima VM (DECISIONS.md D-016). No Linux host needed.
 #
 # Before you run it:
-#   - a Docker-compatible runtime is running: OrbStack (recommended), Colima
-#     or Docker Desktop;
-#   - Tailscale is installed and signed in, with MagicDNS and HTTPS on;
+#   - Homebrew is installed (https://brew.sh); the script offers to install
+#     Colima, the Docker CLI and Compose with it if they are missing;
+#   - Tailscale is installed and signed in, with MagicDNS and HTTPS on
+#     (README, step 6, has the steps);
 #   - this checkout is built: npm ci && npm run build
 #
 # Then, as yourself (not with sudo):
@@ -17,18 +18,21 @@
 #   deploy/macos/install-relay.sh --no-ip-allowlist    # accept any client address
 #
 # What it does:
-#   1. builds the relay image from this checkout (no install scripts run);
-#   2. creates the agent token in your Keychain if there is none, and asks
+#   1. starts a Colima VM just for the relay (profile things-relay: 1 CPU,
+#      1 GiB of memory, 10 GiB of disk, no folders from your Mac shared into
+#      it, your Docker context left as it was), and a LaunchAgent that starts
+#      it again at login;
+#   2. builds the relay image from this checkout (no install scripts run);
+#   3. creates the agent token in your Keychain if there is none, and asks
 #      for the owner passphrase if none is set; the container gets only their
 #      hashes, on a named volume it mounts read-only;
-#   3. starts the container: non-root, read-only, every capability dropped,
+#   4. starts the container: non-root, read-only, every capability dropped,
 #      no new privileges, no folders from your Mac, ports on 127.0.0.1 only,
 #      restarted unless you stop it;
-#   4. installs things-mcp as a LaunchAgent that dials the container on
+#   5. installs things-mcp as a LaunchAgent that dials the container on
 #      127.0.0.1, starting at login and restarted if it stops;
-#   5. checks both sides answer, then asks before turning on Tailscale Funnel,
-#      before changing how your Mac sleeps, and (for Colima) before setting
-#      the runtime to start at login. Each question defaults to no.
+#   6. checks both sides answer, then asks before turning on Tailscale Funnel
+#      and before changing how your Mac sleeps. Each question defaults to no.
 #
 # By default the relay's machine-facing routes accept only Anthropic's
 # published outbound addresses. Your browser's sign-in pages stay open from
@@ -47,6 +51,13 @@ KEYCHAIN_ACCOUNT="relay-agent-token"
 IMAGE="things-relay:local"
 CRED_VOLUME="things-relay-credentials"
 CRED_DIR="/var/lib/things-relay/credentials"
+COLIMA_PROFILE="things-relay"
+COLIMA_LABEL="com.thingsmcp.colima"
+# The relay needs about 30 MiB; the VM's own Linux and Docker need the rest.
+# Colima's defaults are 2 CPUs, 2 GiB and 100 GiB.
+VM_CPUS=1
+VM_MEMORY=1
+VM_DISK=10
 # Anthropic's outbound ranges for MCP tool calls, from
 # https://platform.claude.com/docs/en/api/ip-addresses
 ANTHROPIC_CLIENTS="160.79.104.0/21,153.61.208.0/20"
@@ -81,7 +92,7 @@ ask() {
 }
 
 usage() {
-  sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -113,21 +124,98 @@ NODE="$(command -v node || true)"
 NODE_MAJOR="$("$NODE" -p 'process.versions.node.split(".")[0]')"
 [[ "$NODE_MAJOR" -ge 20 ]] || die "Node 20 or later is needed (found $NODE_MAJOR)"
 
-# OrbStack puts its docker CLI in ~/.orbstack/bin, which may not be on PATH
-# in every shell.
-DOCKER="$(command -v docker || true)"
-if [[ -z "$DOCKER" && -x "$HOME/.orbstack/bin/docker" ]]; then
-  DOCKER="$HOME/.orbstack/bin/docker"
+# ------------------------------------------------------- 1. Colima VM
+
+# launchd starts agents with a bare PATH; Homebrew lives in one of these.
+for d in /usr/local/bin /opt/homebrew/bin; do
+  if [[ -d "$d" && ":$PATH:" != *":$d:"* ]]; then PATH="$d:$PATH"; fi
+done
+export PATH
+# The VM's LaunchAgent gets a fixed PATH that finds colima and limactl.
+AGENT_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+need=()
+command -v colima >/dev/null 2>&1 || need+=(colima)
+command -v docker >/dev/null 2>&1 || need+=(docker)
+if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then
+  need+=(docker-compose)
 fi
-[[ -n "$DOCKER" ]] || die "no docker command found. Install OrbStack (https://orbstack.dev) or Colima (brew install colima docker docker-compose), start it, and run this again"
-"$DOCKER" info >/dev/null 2>&1 || die "the container runtime is not running; open OrbStack (or run: colima start) and try again"
-"$DOCKER" compose version >/dev/null 2>&1 || die "docker compose is missing; with Colima: brew install docker-compose"
-RUNTIME="$("$DOCKER" context show 2>/dev/null || echo default)"
+if [[ ${#need[@]} -gt 0 ]]; then
+  command -v brew >/dev/null 2>&1 || die "missing: ${need[*]}. Install Homebrew (https://brew.sh), then run this again"
+  printf '\nThe relay runs in a small Linux VM from Colima. Missing: %s\n' "${need[*]}" >&2
+  if ask "Install them with Homebrew now (brew install ${need[*]})?"; then
+    run brew install "${need[@]}"
+  else
+    die "install them with: brew install ${need[*]}"
+  fi
+fi
+COLIMA="$(command -v colima || echo colima)"
+DOCKER="$(command -v docker || echo docker)"
+
+# Apple silicon on macOS 13 or later uses Apple's own virtualization
+# (vz); anything else gets Colima's default.
+VM_TYPE=()
+macos_major="$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)"
+if [[ "$(uname -m)" == "arm64" && "${macos_major:-0}" -ge 13 ]]; then
+  VM_TYPE=(--vm-type vz)
+fi
+
+if "$COLIMA" status "$COLIMA_PROFILE" >/dev/null 2>&1; then
+  say "Colima VM $COLIMA_PROFILE is running"
+else
+  say "starting Colima VM $COLIMA_PROFILE (the first start downloads a Linux image; a few minutes)"
+  # --mount none: Colima shares your home folder into the VM, writable, by
+  # default. The relay needs none of it, so nothing is shared.
+  # --activate=false: leave your current Docker context alone; this script
+  # talks to the VM's own socket.
+  run "$COLIMA" start "$COLIMA_PROFILE" --cpus "$VM_CPUS" --memory "$VM_MEMORY" \
+    --disk "$VM_DISK" ${VM_TYPE[@]+"${VM_TYPE[@]}"} --mount none --activate=false
+fi
+
+if [[ "$DRY_RUN" == "1" ]] && ! "$COLIMA" status "$COLIMA_PROFILE" >/dev/null 2>&1; then
+  DOCKER_HOST="unix://$HOME/.colima/$COLIMA_PROFILE/docker.sock"
+else
+  DOCKER_HOST="$("$COLIMA" status "$COLIMA_PROFILE" --json | "$NODE" -e '
+    let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => {
+      process.stdout.write(JSON.parse(s).docker_socket || "");
+    });')"
+fi
+[[ "$DOCKER_HOST" == unix://* ]] || die "Colima did not report a Docker socket for $COLIMA_PROFILE; see: $COLIMA status $COLIMA_PROFILE"
+export DOCKER_HOST
+[[ "$DRY_RUN" == "1" ]] || "$DOCKER" info >/dev/null 2>&1 || die "Docker in the $COLIMA_PROFILE VM did not answer on $DOCKER_HOST"
+
+# Prefer the compose plugin; Homebrew's docker-compose also works on its own.
+if "$DOCKER" compose version >/dev/null 2>&1; then
+  COMPOSE_CMD=("$DOCKER" compose)
+else
+  COMPOSE_CMD=("$(command -v docker-compose || echo docker-compose)")
+fi
+
+say "installing the LaunchAgent that starts the VM at login"
+COLIMA_PLIST="$HOME/Library/LaunchAgents/$COLIMA_LABEL.plist"
+run mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+colima_xml="$(sed -e "s|@COLIMA@|$COLIMA|g" -e "s|@PATH@|$AGENT_PATH|g" -e "s|@HOME@|$HOME|g" \
+  "$HERE/$COLIMA_LABEL.plist")"
+if [[ "$DRY_RUN" == "1" ]]; then
+  printf '+ write %s\n' "$COLIMA_PLIST" >&2
+else
+  printf '%s\n' "$colima_xml" >"$COLIMA_PLIST"
+  chmod 644 "$COLIMA_PLIST"
+fi
+# Booting a loaded agent out would stop the VM, so a changed file takes
+# effect at the next login instead. Loading it now finds the VM running and
+# exits at once.
+if ! launchctl print "gui/$(id -u)/$COLIMA_LABEL" >/dev/null 2>&1; then
+  run launchctl bootstrap "gui/$(id -u)" "$COLIMA_PLIST"
+fi
 
 TAILSCALE="$(command -v tailscale || true)"
 if [[ -z "$TAILSCALE" && -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then
   TAILSCALE=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 fi
+# Run from a script, the app's own binary may open its window instead of
+# acting as the CLI unless this is set (https://tailscale.com/kb/1080/cli).
+export TAILSCALE_BE_CLI=1
 
 if [[ -z "$PUBLIC_URL" ]]; then
   [[ -n "$TAILSCALE" ]] || die "Tailscale CLI not found; pass --public-url https://<this-mac>.<tailnet>.ts.net"
@@ -143,14 +231,14 @@ fi
 PUBLIC_HOST="${PUBLIC_URL#https://}"
 
 say "public URL: $PUBLIC_URL"
-say "container runtime: $RUNTIME ($DOCKER)"
+say "container runtime: Colima VM $COLIMA_PROFILE ($DOCKER_HOST)"
 if [[ -n "$ALLOWED_CLIENTS" ]]; then
   say "client allowlist: Anthropic's outbound addresses ($ALLOWED_CLIENTS)"
 else
   say "client allowlist: off (--no-ip-allowlist)"
 fi
 
-# ------------------------------------------------------- 1. image
+# ------------------------------------------------------- 2. image
 
 say "writing $HERE/relay.env"
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -164,9 +252,9 @@ else
 fi
 
 say "building the relay image (a minute or two the first time)"
-run "$DOCKER" compose -f "$COMPOSE" build
+run "${COMPOSE_CMD[@]}" -f "$COMPOSE" build
 
-# ------------------------------------------------ 2. token and passphrase
+# ------------------------------------------------ 3. token and passphrase
 
 run "$DOCKER" volume create "$CRED_VOLUME"
 
@@ -224,16 +312,15 @@ else
   say "owner passphrase already set (use --change-passphrase to choose a new one)"
 fi
 
-# ------------------------------------------------------- 3. container
+# ------------------------------------------------------- 4. container
 
 say "starting the relay container"
-run "$DOCKER" compose -f "$COMPOSE" up -d --force-recreate
+run "${COMPOSE_CMD[@]}" -f "$COMPOSE" up -d --force-recreate
 
-# ------------------------------------------------------- 4. LaunchAgent
+# ------------------------------------------------------- 5. LaunchAgent
 
 say "installing the things-mcp LaunchAgent (dials the container on 127.0.0.1)"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
-run mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 agent_xml="$(sed -e "s|@NODE@|$NODE|g" -e "s|@REPO@|$REPO|g" -e "s|@HOME@|$HOME|g" \
   "$HERE/$AGENT_LABEL.plist")"
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -247,7 +334,7 @@ if launchctl print "gui/$(id -u)/$AGENT_LABEL" >/dev/null 2>&1; then
 fi
 run launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
 
-# ------------------------------------------------------------- 5. checks
+# ------------------------------------------------------------- 6. checks
 
 if [[ "$DRY_RUN" != "1" ]]; then
   say "checking the relay on 127.0.0.1"
@@ -262,10 +349,10 @@ if [[ "$DRY_RUN" != "1" ]]; then
     if [[ "$agent" == "401" && ( "$public" == "200" || "$public" == "403" ) ]]; then ok=1; break; fi
     sleep 1
   done
-  [[ "$ok" == "1" ]] || die "the relay did not answer; see: $DOCKER compose -f $COMPOSE logs relay"
+  [[ "$ok" == "1" ]] || die "the relay did not answer; see: DOCKER_HOST=$DOCKER_HOST ${COMPOSE_CMD[*]} -f $COMPOSE logs relay"
 fi
 
-# ------------------------------------------------------ 6. always on
+# ------------------------------------------------------ 7. always on
 
 FUNNEL_ON=0
 if [[ -n "$TAILSCALE" ]] && "$TAILSCALE" funnel status 2>/dev/null | grep -q "127.0.0.1:$PUBLIC_PORT"; then
@@ -274,21 +361,12 @@ if [[ -n "$TAILSCALE" ]] && "$TAILSCALE" funnel status 2>/dev/null | grep -q "12
 elif [[ -n "$TAILSCALE" ]]; then
   printf '\nTailscale Funnel makes %s reachable from the internet, so Claude can connect.\n' "$PUBLIC_URL" >&2
   printf '%s\n' "TLS ends on this Mac; Tailscale's servers only pass the encrypted traffic along." >&2
+  printf '%s\n' "The first time, Tailscale may print a link to approve Funnel for your tailnet; open it, approve, and the command carries on." >&2
   if ask "Turn on Funnel now?"; then
     run "$TAILSCALE" funnel --bg "$PUBLIC_PORT"
     FUNNEL_ON=1
   fi
 fi
-
-case "$RUNTIME" in
-  colima*)
-    if command -v brew >/dev/null 2>&1 && ! brew services list 2>/dev/null | grep -Eq '^colima +started'; then
-      if ask "Start Colima at login, so the relay comes back after a restart?"; then
-        run brew services start colima
-      fi
-    fi
-    ;;
-esac
 
 ac_sleep="$(pmset -g custom 2>/dev/null | awk '/^AC Power/{ac=1} ac && $1=="sleep"{print $2; exit}' || true)"
 if [[ -n "$ac_sleep" && "$ac_sleep" != "0" ]]; then
@@ -321,15 +399,14 @@ Nothing is public yet. When you want Claude to reach it:
 then add a custom connector in Claude with the URL $PUBLIC_URL/mcp
 EOF
 fi
-case "$RUNTIME" in
-  orbstack) printf '\nFor always on: OrbStack > Settings > General > Start at login.\n' >&2 ;;
-  colima*) ;;
-  *) printf '\nFor always on: set your container runtime to start at login.\n' >&2 ;;
-esac
 cat >&2 <<EOF
 
-Turn public access off:   ${TAILSCALE:-tailscale} funnel --https=443 off
-Relay log:                $DOCKER compose -f $COMPOSE logs relay
+The VM and the relay start again by themselves at login.
+
+Funnel status:            ${TAILSCALE:-tailscale} funnel status
+Turn public access off:   ${TAILSCALE:-tailscale} funnel --bg $PUBLIC_PORT off
+Relay log:                DOCKER_HOST=$DOCKER_HOST ${COMPOSE_CMD[*]} -f $COMPOSE logs relay
 things-mcp log:           ~/Library/Logs/things-mcp-relay.log
+VM log:                   ~/Library/Logs/things-relay-colima.log
 Remove everything:        deploy/macos/uninstall-relay.sh --purge
 EOF

@@ -5,7 +5,8 @@
 #   THINGS_RELAY_PUBLIC_URL       https://<this-mac>.<tailnet>.ts.net
 #   THINGS_RELAY_ALLOWED_CLIENTS  Anthropic's outbound ranges, or empty
 #
-# Works with any Docker-compatible runtime (OrbStack, Colima, Docker Desktop).
+# install-relay.sh runs it in the relay's own Colima VM; it also works with
+# other Docker-compatible runtimes, such as OrbStack, if run by hand.
 
 name: things-relay
 
