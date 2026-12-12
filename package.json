@@ -24,10 +24,10 @@
     "relay": "node dist/relay/cli.js serve"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^11.3.0",
     "express": "^5.2.1",
-    "js-yaml": "^4.1.0",
+    "js-yaml": "^4.3.3",
     "zod": "^3.23.8",
     "zod-to-json-schema": "^3.23.5"
   },
