@@ -137,14 +137,17 @@ export const FindTodosInput = z.object({
 
 export const ListTodosInput = z.object({
   from: z.enum([
-    "inbox", "today", "anytime", "upcoming", "someday", "logbook",
+    "inbox", "today", "anytime", "upcoming", "someday", "logbook", "trash",
     "area", "tag", "project",
   ]).describe(
-    "Source list. Built-in lists ('inbox'/'today'/'anytime'/'upcoming'/'someday'/'logbook') need no name. " +
-      "'area', 'tag', and 'project' require `name` (or `id` for project).",
+    "Source list. Built-in lists ('inbox'/'today'/'anytime'/'upcoming'/'someday'/'logbook'/'trash') need no name. " +
+      "'area' and 'project' take `id` or `name`; 'tag' takes `name`.",
   ),
-  name: z.string().optional().describe("Area name, tag name, or project name (depending on `from`)."),
-  id: z.string().optional().describe("Project ID. Takes precedence over `name` for from='project'."),
+  name: z.string().optional().describe(
+    "Area name, tag name, or project name (depending on `from`). Area names can repeat in Things; " +
+      "a name reads every area that has it.",
+  ),
+  id: z.string().optional().describe("Area or project ID. Takes precedence over `name`."),
 });
 
 export const GetProjectInput = z.object({
@@ -159,6 +162,78 @@ export const ListByDeadlineInput = z.object({
     "Window in days. Returns to-dos whose deadline is on or before (today + daysAhead). Default 7.",
   ),
 });
+
+export const GetTodoInput = z.object({
+  id: z.string().min(1).describe("ID of the to-do."),
+});
+
+export const ListAreasInput = z.object({
+  includeIds: z.boolean().optional().default(false).describe(
+    "Return {id, name} for each area instead of names only. Area names can repeat; ids cannot.",
+  ),
+});
+
+// ---------- areas and tags (AppleScript, D-017) ----------
+
+const AreaTags = z.array(z.string().min(1)).describe("Tag names for the area. Tags must already exist.");
+
+export const CreateAreaInput = z.object({
+  name: z.string().min(1).describe("Name of the new area."),
+  tags: AreaTags.optional(),
+});
+
+export const UpdateAreaInput = z.object({
+  id: z.string().min(1).describe("ID of the area (list_areas with includeIds)."),
+  name: z.string().min(1).optional().describe("New name."),
+  tags: AreaTags.optional().describe("Replaces the area's tags. [] removes them all."),
+  collapsed: z.boolean().optional().describe("Collapse or expand the area in the sidebar."),
+}).refine((v) => v.name !== undefined || v.tags !== undefined || v.collapsed !== undefined, {
+  message: "Change at least one of `name`, `tags`, `collapsed`.",
+});
+
+export const CreateTagInput = z.object({
+  name: z.string().min(1).describe("Name of the new tag."),
+  parent: z.string().min(1).optional().describe("Name of an existing tag to nest it under."),
+});
+
+export const UpdateTagInput = z.object({
+  name: z.string().min(1).describe("Current name of the tag."),
+  newName: z.string().min(1).optional().describe("New name. Every item with the tag keeps it under the new name."),
+  parent: z.string().min(1).optional().describe("Name of an existing tag to nest it under."),
+  shortcut: z.string().max(1).optional().describe("One-key keyboard shortcut; '' clears it."),
+}).refine((v) => v.newName !== undefined || v.parent !== undefined || v.shortcut !== undefined, {
+  message: "Change at least one of `newName`, `parent`, `shortcut`.",
+});
+
+// ---------- status changes (URL scheme) ----------
+
+export const CancelTodoInput = z.object({ id: z.string().min(1) });
+export const CompleteProjectInput = z.object({ id: z.string().min(1) });
+export const CancelProjectInput = z.object({ id: z.string().min(1) });
+
+// ---------- destructive (AppleScript, D-017) ----------
+
+const IdBatch = z.array(z.string().min(1)).min(1).max(50);
+
+export const DeleteTodosInput = z.object({
+  ids: IdBatch.describe("IDs of the to-dos to move to the Trash (1 to 50). Project ids are skipped."),
+});
+
+export const DeleteProjectsInput = z.object({
+  ids: IdBatch.describe("IDs of the projects to move to the Trash, with their to-dos (1 to 50)."),
+});
+
+export const DeleteAreasInput = z.object({
+  ids: IdBatch.describe(
+    "IDs of the areas to delete (1 to 50); list_areas with includeIds gives them. By id because area names repeat.",
+  ),
+});
+
+export const DeleteTagInput = z.object({
+  name: z.string().min(1).describe("Name of the tag to delete. Items keep existing, without the tag."),
+});
+
+export const NoInput = z.object({});
 
 // ---------- show / search ----------
 

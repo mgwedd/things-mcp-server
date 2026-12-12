@@ -53,10 +53,13 @@ security add-generic-password -s com.thingsmcp -a auth-token -U -w   # prompts f
 
 | Tier | Tools |
 |---|---|
-| Capture | `add_todo`, `add_project`, `bulk_create` |
-| Reorganize | `update_todo`, `update_project`, `complete_todo`, `reschedule`, `bulk_reorganize`, `clone_project` |
-| Read | `list_todos`, `find_todos`, `get_project`, `list_by_deadline_window`, `list_areas`, `list_tags`, `snapshot` |
+| Capture | `add_todo`, `add_project`, `bulk_create`, `create_area`, `create_tag` |
+| Reorganize | `update_todo`, `update_project`, `complete_todo`, `cancel_todo`, `complete_project`, `cancel_project`, `reschedule`, `bulk_reorganize`, `clone_project`, `update_area`, `update_tag`, `log_completed` |
+| Read | `list_todos` (including the Trash), `get_todo`, `find_todos`, `get_project`, `list_by_deadline_window`, `list_areas`, `list_tags`, `snapshot` |
 | Navigate | `show`, `search` |
+| Destructive | `delete_todos`, `delete_projects`, `delete_areas`, `delete_tag` (ask first), `empty_trash` (off) |
+
+Deleted to-dos and projects go to the Things Trash and can be restored there until it is emptied. A deleted area or tag cannot be restored.
 
 ## Policy
 
@@ -70,7 +73,7 @@ tools:
     rate_limit: 30/hour
 ```
 
-Decisions are `allow`, `dry-run` and `deny`; approval prompts are left to the MCP client. Reload with `kill -HUP $(pgrep -f things-mcp-server)`.
+Decisions are `allow`, `dry-run`, `deny` and `confirm`. With `confirm`, a dialog on the Mac says what the call will change and waits for you to click Allow; Deny is the default, and no answer in 25 seconds counts as Deny, so nothing destructive runs while you are away. Destructive tools ship as `confirm`, and `empty_trash` as `deny`. Reload with `kill -HUP $(pgrep -f things-mcp-server)`.
 
 ## Audit log
 

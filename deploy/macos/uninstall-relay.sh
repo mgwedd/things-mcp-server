@@ -95,7 +95,7 @@ elif [[ "$PURGE" != "1" ]]; then
   echo "uninstall-relay: the $PROFILE VM is not running, so the container is already stopped" >&2
 fi
 
-# Booting the VM's agent out stops a VM it started; stop it in case it did not.
+# Boot the watchdog out first, so it does not start the VM again, then stop the VM.
 if launchctl print "gui/$UID_NUM/com.thingsmcp.colima" >/dev/null 2>&1; then
   run launchctl bootout "gui/$UID_NUM/com.thingsmcp.colima"
 fi

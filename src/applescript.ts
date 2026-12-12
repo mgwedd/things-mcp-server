@@ -82,10 +82,10 @@ export async function runScript(script: string, opts: RunScriptOptions = {}): Pr
 // a sentinel boundary instead: anything after `NOTES_BEGIN<sentinel>NOTES_END`
 // is the literal notes string. This avoids escaping headaches.
 
-const TSV_SEP = "\t";
-const ROW_SEP = "␞"; // RECORD SEPARATOR
-const NOTES_BEGIN = "␃NOTES_BEGIN␃"; // ETX marker
-const NOTES_END = "␄NOTES_END␄";     // EOT marker
+export const TSV_SEP = "\t";
+export const ROW_SEP = "␞"; // RECORD SEPARATOR
+export const NOTES_BEGIN = "␃NOTES_BEGIN␃"; // ETX marker
+export const NOTES_END = "␄NOTES_END␄";     // EOT marker
 
 /**
  * AppleScript helpers shared across queries. Prepended to each script.
@@ -270,6 +270,156 @@ end tell
 `;
   const raw = await runScript(script);
   return parseTodoTsv(raw);
+}
+
+/**
+ * Returns the to-dos directly in an area, from every list (Anytime, Upcoming,
+ * Someday), without the projects in it. By id reads exactly one area. By
+ * name reads every area with that name, because Things allows repeats.
+ *
+ * Asking the area itself is one query; filtering the whole Anytime list by
+ * area name, as list_todos used to, reads every open to-do first and can run
+ * past the script timeout on a large Things library.
+ */
+export async function getTodosForArea(
+  identifier: { id: string } | { name: string },
+): Promise<TodoSummary[]> {
+  return parseTodoTsv(await runScript(areaTodosScript(identifier)));
+}
+
+export function areaTodosScript(identifier: { id: string } | { name: string }): string {
+  const lookup = "id" in identifier
+    ? `set theAreas to {area id "${escapeAppleScript(identifier.id)}"}
+    get name of item 1 of theAreas`
+    : `set theAreas to (every area whose name is "${escapeAppleScript(identifier.name)}")`;
+  return `${AS_HELPERS}
+tell application "Things3"
+  try
+    ${lookup}
+  on error
+    return ""
+  end try
+  set rows to {}
+  repeat with a in theAreas
+    repeat with t in (to dos of a)
+      if class of t is not project then set end of rows to my todoRow(t)
+    end repeat
+  end repeat
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
+end tell
+`;
+}
+
+/** Returns the to-dos that carry a tag, from every list, without projects. */
+export async function getTodosForTag(name: string): Promise<TodoSummary[]> {
+  return parseTodoTsv(await runScript(tagTodosScript(name)));
+}
+
+export function tagTodosScript(name: string): string {
+  return `${AS_HELPERS}
+tell application "Things3"
+  try
+    set theTag to tag "${escapeAppleScript(name)}"
+    get name of theTag
+  on error
+    return ""
+  end try
+  set rows to {}
+  repeat with t in (to dos of theTag)
+    if class of t is not project then set end of rows to my todoRow(t)
+  end repeat
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
+end tell
+`;
+}
+
+export interface TodoDetail extends TodoSummary {
+  completionDate: string | null;
+  cancellationDate: string | null;
+}
+
+/**
+ * Full detail for one to-do by id, notes included. Returns null when no
+ * to-do has that id, or the id is a project's (use getProjectDetail).
+ */
+export async function getTodoDetail(id: string): Promise<TodoDetail | null> {
+  return parseTodoDetail(await runScript(todoDetailScript(id)));
+}
+
+export function todoDetailScript(id: string): string {
+  return `${AS_HELPERS}
+tell application "Things3"
+  try
+    set t to to do id "${escapeAppleScript(id)}"
+    set k to class of t
+  on error
+    return ""
+  end try
+  if k is project then return ""
+  set theTags to ""
+  try
+    set theTags to my safeStr(tag names of t)
+  end try
+  set theArea to ""
+  try
+    set theArea to name of area of t
+  end try
+  set theProject to ""
+  try
+    set theProject to name of project of t
+  end try
+  set doneAt to ""
+  try
+    set doneAt to my isoDateTime(completion date of t)
+  end try
+  set canceledAt to ""
+  try
+    set canceledAt to my isoDateTime(cancellation date of t)
+  end try
+  set meta to (id of t as string) & "${TSV_SEP}" & ¬
+    my safeStr(name of t) & "${TSV_SEP}" & ¬
+    ((status of t) as string) & "${TSV_SEP}" & ¬
+    theTags & "${TSV_SEP}" & ¬
+    theArea & "${TSV_SEP}" & ¬
+    theProject & "${TSV_SEP}" & ¬
+    my isoDate(due date of t) & "${TSV_SEP}" & ¬
+    my isoDateTime(activation date of t) & "${TSV_SEP}" & ¬
+    my isoDate(modification date of t) & "${TSV_SEP}" & ¬
+    my isoDate(creation date of t) & "${TSV_SEP}" & ¬
+    doneAt & "${TSV_SEP}" & ¬
+    canceledAt
+  return meta & "${NOTES_BEGIN}" & my safeStr(notes of t) & "${NOTES_END}"
+end tell
+`;
+}
+
+export function parseTodoDetail(raw: string): TodoDetail | null {
+  const text = raw.replace(/\s+$/, "");
+  if (!text) return null;
+  const beginIdx = text.indexOf(NOTES_BEGIN);
+  const endIdx = text.lastIndexOf(NOTES_END);
+  if (beginIdx < 0 || endIdx < beginIdx) return null;
+  const cells = text.slice(0, beginIdx).split(TSV_SEP);
+  const notes = text.slice(beginIdx + NOTES_BEGIN.length, endIdx);
+  const [id, name, status, tags, area, project, due, activation, modified, created, done, canceled] = cells;
+  const orNull = (v: string | undefined): string | null => (v && v.length > 0 ? v : null);
+  return {
+    id: (id ?? "").trim(),
+    name: name ?? "",
+    status: parseStatus(status ?? ""),
+    notes,
+    tags: (tags ?? "").split(",").map((t) => t.trim()).filter(Boolean),
+    area: orNull(area),
+    project: orNull(project),
+    dueDate: orNull(due),
+    activationDate: orNull(activation),
+    modificationDate: orNull(modified),
+    creationDate: orNull(created),
+    completionDate: orNull(done),
+    cancellationDate: orNull(canceled),
+  };
 }
 
 /**
@@ -511,7 +661,7 @@ end tell
 
 // ----------------------- parsing -------------------------------------------
 
-function parseTodoTsv(raw: string): TodoSummary[] {
+export function parseTodoTsv(raw: string): TodoSummary[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
   const rows = trimmed.split(ROW_SEP);
@@ -534,13 +684,13 @@ function parseTodoTsv(raw: string): TodoSummary[] {
   });
 }
 
-function parseStatus(s: string): "open" | "completed" | "canceled" {
+export function parseStatus(s: string): "open" | "completed" | "canceled" {
   const lower = s.toLowerCase();
   if (lower.includes("complet")) return "completed";
   if (lower.includes("cancel")) return "canceled";
   return "open";
 }
 
-function escapeAppleScript(s: string): string {
+export function escapeAppleScript(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }

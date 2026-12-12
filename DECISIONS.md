@@ -6,6 +6,46 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-017 — Every Things operation gets a tool; destructive ones ask the owner on the Mac
+
+**Context.** The server exposed 18 tools and left out what Things can do only through AppleScript: deleting to-dos, projects, areas and tags, emptying the Trash, creating and changing areas and tags, and logging completed items. The owner wants every operation available as a tool, with policy deciding what runs, rather than missing tools. The concrete need was 23 duplicate test areas that no tool could remove. D-005 rejected an in-server prompt because the chat client already asks before each tool call. That holds for a local client, but a remote client reaches the server through the relay (D-015, D-016), and a client's approval setting can be "always allow". A delete that cannot be undone needs a check the owner controls and the agent cannot answer.
+
+**Decision.**
+
+- Add the missing tools: `get_todo`, `create_area`, `update_area`, `create_tag`, `update_tag`, `cancel_todo`, `complete_project`, `cancel_project`, `log_completed`, `delete_todos`, `delete_projects`, `delete_areas`, `delete_tag`, `empty_trash`; and the Trash in `list_todos`. Status changes use the URL scheme, like the existing reorganize tools. Areas, tags, deletes and logging use AppleScript, because the URL scheme has no commands for them.
+- AppleScript tools that change existing data call the Keychain token as a gate even though AppleScript does not need it, so the capture/reorganize split still holds: a capture-only install (no token) cannot rename, delete or empty anything.
+- Deletes take ids, never names (area names repeat), at most 50 per call, and fetch each item by id before deleting it. `delete_todos` skips ids that are projects.
+- Add a fourth decision, `confirm`. After validation and the rate limit, the server reads what the call would remove from Things and shows it in a native dialog (osascript `display dialog`, or the same dialog through Things when osascript may not interact from a LaunchAgent). Deny is the default and the cancel button; no answer in 25 seconds is Deny. Only Allow runs the tool. Every outcome is audited; the dialog text is never logged.
+- Defaults: deletes `confirm` with rate limits, `empty_trash` `deny`, the rest `allow` with rate limits. The tool list tells clients which tools will ask or are off, and carries MCP's readOnly and destructive hints.
+- Reads by area and tag query that area or tag directly, instead of reading all of Anytime and filtering, which took over 45 seconds with many to-dos.
+
+**Alternatives.**
+
+- *Leave destructive operations out.* Safe, but the owner then deletes by hand in Script Editor, with no audit row and no preview.
+- *Allow deletes and rely on the client's approval.* The client may be remote or set to always allow, and its prompt shows tool arguments (ids), not what they name.
+- *A Swift helper with Touch ID.* Stronger proof of presence, but a native helper and build step (D-005's objection still stands for that).
+
+**Consequences.**
+
+- Pro: one audited path for every operation, with a preview the owner reads on their own screen.
+- Pro: fails closed. With the screen locked or nobody at the Mac, every confirm tool is refused.
+- Con: confirm tools wait up to 25 seconds, and do not work unattended. Set one to `allow` in the override to change that.
+- Con: the AppleScript for area and tag properties (`collapsed`, `keyboard shortcut`, `parent tag`) follows the Things dictionary but has fewer real-Mac test runs than the URL-scheme tools.
+
+## D-018 — The relay's VM is supervised by a watchdog, and its build compiles the relay alone
+
+**Context.** The relay's Colima VM stopped about 40 minutes after install and nothing started it again. The LaunchAgent ran `colima start` in the foreground with KeepAlive on failure, but the installer had already started the VM, so the agent's start returned at once with success and launchd never ran it again. Separately, the image build compiled the whole project, which peaks near 260 MiB in tsc, inside a 512 MiB VM that also runs Docker.
+
+**Decision.**
+
+- Replace the start-once agent with a watchdog: a LaunchAgent that runs `relay-watchdog.sh` at load and every 60 seconds. It does nothing while the VM runs; when it is stopped, it logs the time and the tail of Lima's host log and the VM's serial console (where an out-of-memory kill or kernel panic shows), then starts it.
+- `relay-status.sh` shows each part's state; `relay-memory.sh` shows the VM's and the container's memory now and at peak, and with `--build` measures a rebuild.
+- The image compiles only `src/relay` (`tsconfig.relay.json`), which peaks near 160 MiB.
+
+**Alternatives.** KeepAlive on the foreground colima process: colima's foreground mode exits when the VM is already up, so the agent would loop or give up. Raising the VM's memory: possible, but measure first; the owner wants a small footprint.
+
+**Consequences.** A stopped VM is back within about a minute, with a log line saying why it stopped. The watchdog does not restart the VM on purpose stops by the uninstaller, which boots it out first.
+
 ## D-016 — Mac-only remote access: the relay in a hardened container on the Mac, behind Tailscale Funnel
 
 **Context.** The owner wants Claude to reach Things with only the Mac, no Linux host, and wants it to need little upkeep: minimal overhead, one install step, always on. D-015 put the relay on Linux and rejected Funnel on the Mac because it would put an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session. That rejection was about running all of it in one process as the owner. It does not rule out running the same relay on the Mac with a real boundary around it.

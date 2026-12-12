@@ -6,18 +6,26 @@
 import { z } from "zod";
 import {
   getAreaNames,
+  getAreas,
   getProjectDetail,
   getTagNames,
+  getTodoDetail,
   getTodos,
   getTodosByDeadlineWindow,
+  getTodosForArea,
   getTodosForProject,
+  getTodosForTag,
   searchTodos,
+  type AreaInfo,
   type ProjectDetail,
+  type TodoDetail,
   type TodoSummary,
 } from "../applescript.js";
 import {
   FindTodosInput,
   GetProjectInput,
+  GetTodoInput,
+  ListAreasInput,
   ListByDeadlineInput,
   ListTodosInput,
 } from "../types.js";
@@ -34,6 +42,7 @@ const BUILTIN_LIST_MAP: Record<string, string> = {
   upcoming: "Upcoming",
   someday: "Someday",
   logbook: "Logbook",
+  trash: "Trash",
 };
 
 /**
@@ -49,15 +58,20 @@ export async function listTodos(args: z.infer<typeof ListTodosInput>): Promise<L
     case "upcoming":
     case "someday":
     case "logbook":
+    case "trash":
       items = await getTodos(BUILTIN_LIST_MAP[args.from]!);
       break;
     case "area":
-      if (!args.name) throw new Error("from='area' requires `name`.");
-      items = (await getTodos("Anytime")).filter((t) => t.area === args.name);
+      // Ask the area itself. Filtering all of Anytime by area name read every
+      // open to-do first, and timed out on a large library.
+      if (!args.id && !args.name) throw new Error("from='area' requires `id` or `name`.");
+      items = args.id
+        ? await getTodosForArea({ id: args.id })
+        : await getTodosForArea({ name: args.name! });
       break;
     case "tag":
       if (!args.name) throw new Error("from='tag' requires `name`.");
-      items = (await getTodos("Anytime")).filter((t) => t.tags.includes(args.name!));
+      items = await getTodosForTag(args.name);
       break;
     case "project":
       if (!args.id && !args.name) throw new Error("from='project' requires `name` or `id`.");
@@ -90,9 +104,17 @@ export async function listByDeadline(args: z.infer<typeof ListByDeadlineInput>):
   return { count: items.length, items };
 }
 
-export async function listAreas(): Promise<{ count: number; areas: string[] }> {
-  const areas = await getAreaNames();
+export async function listAreas(
+  args: z.infer<typeof ListAreasInput>,
+): Promise<{ count: number; areas: string[] | AreaInfo[] }> {
+  const areas = args.includeIds ? await getAreas() : await getAreaNames();
   return { count: areas.length, areas };
+}
+
+export async function getTodo(args: z.infer<typeof GetTodoInput>): Promise<TodoDetail> {
+  const detail = await getTodoDetail(args.id);
+  if (!detail) throw new Error(`To-do not found: id ${args.id} (for a project, use get_project)`);
+  return detail;
 }
 
 export async function listTags(): Promise<{ count: number; tags: string[] }> {

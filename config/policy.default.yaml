@@ -7,6 +7,12 @@
 #   allow    — execute normally; chat client's tool approval UI still applies
 #   dry-run  — build the URL but do not invoke `open`; return the URL in result
 #   deny     — reject the call before doing anything
+#   confirm  — ask the owner in a dialog on the Mac first; Deny is the default
+#              button, and no answer within 25 seconds counts as Deny (D-017)
+#
+# Destructive tools (deletes, empty_trash) ship as confirm or deny. To let a
+# client delete without asking, set its decision to allow in your override;
+# to see what a delete would remove without removing it, set dry-run.
 #
 # Rate limits use sliding window. Format: "<count>/<unit>" where unit is
 # second / minute / hour / day. Omitted = no rate limit.
@@ -39,6 +45,18 @@ tools:
   reschedule:
     decision: allow
     rate_limit: 60/hour
+  cancel_todo:
+    decision: allow
+    rate_limit: 60/hour
+  complete_project:
+    decision: allow
+    rate_limit: 20/hour
+  cancel_project:
+    decision: allow
+    rate_limit: 20/hour
+  log_completed:
+    decision: allow
+    rate_limit: 10/hour
   bulk_reorganize:
     decision: allow
     rate_limit: 5/hour           # rarest, riskiest
@@ -56,6 +74,39 @@ tools:
     decision: allow
   list_tags:
     decision: allow
+  get_todo:
+    decision: allow
+
+  # ---- areas and tags (AppleScript; create is capture, update needs the token) ----
+  create_area:
+    decision: allow
+    rate_limit: 10/hour
+  update_area:
+    decision: allow
+    rate_limit: 20/hour
+  create_tag:
+    decision: allow
+    rate_limit: 20/hour
+  update_tag:
+    decision: allow
+    rate_limit: 20/hour
+
+  # ---- destructive (token; never allow by default) ----
+  delete_todos:
+    decision: confirm            # to-dos go to the Trash; restorable until emptied
+    rate_limit: 30/hour
+  delete_projects:
+    decision: confirm            # projects and their to-dos go to the Trash
+    rate_limit: 10/hour
+  delete_areas:
+    decision: confirm            # the area itself cannot be restored
+    rate_limit: 10/hour
+  delete_tag:
+    decision: confirm            # cannot be undone; items keep existing
+    rate_limit: 10/hour
+  empty_trash:
+    decision: deny               # permanent; turn on in your override if wanted
+    rate_limit: 2/day
 
   # ---- snapshot + clone (templates-as-projects pattern) ----
   snapshot:

@@ -5,52 +5,103 @@
  * and writes the audit row regardless of outcome.
  */
 
-import { z, ZodTypeAny } from "zod";
-import { logCall } from "../audit.js";
-import { checkAndRecordRateLimit, getToolPolicy } from "../policy.js";
+import { ZodTypeAny } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { logCall, type AuditRecord } from "../audit.js";
+import { dialogConfirmer, type Confirmer } from "../confirm.js";
+import { checkAndRecordRateLimit, getToolPolicy, type Decision, type ToolPolicy } from "../policy.js";
 import {
   AddProjectInput,
   AddTodoInput,
   BulkCreateInput,
   BulkReorganizeInput,
+  CancelProjectInput,
+  CancelTodoInput,
   CloneProjectInput,
+  CompleteProjectInput,
   CompleteTodoInput,
+  CreateAreaInput,
+  CreateTagInput,
+  DeleteAreasInput,
+  DeleteProjectsInput,
+  DeleteTagInput,
+  DeleteTodosInput,
   FindTodosInput,
   GetProjectInput,
+  GetTodoInput,
+  ListAreasInput,
   ListByDeadlineInput,
   ListTodosInput,
+  NoInput,
   RescheduleInput,
   SearchInput,
   ShowInput,
+  UpdateAreaInput,
   UpdateProjectInput,
+  UpdateTagInput,
   UpdateTodoInput,
 } from "../types.js";
 import { addProject, addTodo } from "./add.js";
 import { bulkCreate, bulkReorganize } from "./bulk.js";
-import { findTodos, getProject, listAreas, listByDeadline, listTags, listTodos } from "./find.js";
+import { findTodos, getProject, getTodo, listAreas, listByDeadline, listTags, listTodos } from "./find.js";
+import {
+  cancelProject,
+  cancelTodo,
+  completeProject,
+  createAreaTool,
+  createTagTool,
+  deleteAreas,
+  deleteProjects,
+  deleteTagTool,
+  deleteTodos,
+  describeDeleteAreas,
+  describeDeleteProjects,
+  describeDeleteTag,
+  describeDeleteTodos,
+  describeEmptyTrash,
+  emptyTrashTool,
+  logCompletedTool,
+  updateAreaTool,
+  updateTagTool,
+} from "./manage.js";
 import { search, show } from "./show.js";
 import { getSnapshot, SnapshotInput } from "./snapshot.js";
 import { cloneProject, completeTodo, reschedule, updateProject, updateTodo } from "./update.js";
+
+export type Tier = "capture" | "reorganize" | "read" | "navigate" | "destructive";
 
 export interface ToolDef {
   name: string;
   description: string;
   inputSchema: ZodTypeAny;
   /**
-   * Whether this tool requires the Things auth-token (reorganize tools).
-   * Used to drive sensitivity hints in the MCP advertisement.
+   * Whether this tool requires the Things auth-token (reorganize and
+   * destructive tools). Used to drive sensitivity hints in the MCP
+   * advertisement.
    */
   requiresToken: boolean;
+  /**
+   * Trust tier. Destructive tools remove data Things cannot always restore;
+   * their default policy is never `allow` (D-017).
+   */
+  tier: Tier;
   /**
    * Handler. `dryRun` is true when policy decision was "dry-run".
    */
   handler: (args: any, dryRun: boolean) => Promise<unknown>;
+  /**
+   * For a "confirm" decision: what the call will do, in plain words, read
+   * from Things. Shown to the owner on the Mac, never logged.
+   */
+  describe?: (args: any) => Promise<string>;
 }
 
 export const TOOLS: ToolDef[] = [
   // ---- capture ----
   {
     name: "add_todo",
+    tier: "capture",
     description:
       "Create a new to-do in Things. If `list` is omitted and `when` is omitted, goes to Inbox. " +
       "Use `titles` to create multiple at once.",
@@ -60,6 +111,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "add_project",
+    tier: "capture",
     description: "Create a new project in Things, optionally inside an Area, with initial to-dos.",
     inputSchema: AddProjectInput,
     requiresToken: false,
@@ -67,6 +119,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "bulk_create",
+    tier: "capture",
     description:
       "Bulk-create projects, headings, to-dos, and checklist items in one call using the Things JSON spec. " +
       "Create operations only; use bulk_reorganize for updates.",
@@ -78,6 +131,7 @@ export const TOOLS: ToolDef[] = [
   // ---- reorganize (token required) ----
   {
     name: "update_todo",
+    tier: "reorganize",
     description:
       "Modify an existing to-do by ID. Include only fields you want to change; pass '' to clear a field.",
     inputSchema: UpdateTodoInput,
@@ -86,6 +140,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "update_project",
+    tier: "reorganize",
     description: "Modify an existing project by ID.",
     inputSchema: UpdateProjectInput,
     requiresToken: true,
@@ -93,6 +148,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "complete_todo",
+    tier: "reorganize",
     description: "Mark a to-do complete.",
     inputSchema: CompleteTodoInput,
     requiresToken: true,
@@ -100,6 +156,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "reschedule",
+    tier: "reorganize",
     description: "Change the `when` of an existing to-do. Pass '' to clear.",
     inputSchema: RescheduleInput,
     requiresToken: true,
@@ -107,6 +164,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "bulk_reorganize",
+    tier: "reorganize",
     description:
       "Bulk-update items using the Things JSON spec. Auth-token is injected automatically. " +
       "Each item should include `operation: 'update'` and an `id`.",
@@ -118,10 +176,11 @@ export const TOOLS: ToolDef[] = [
   // ---- read ----
   {
     name: "list_todos",
+    tier: "read",
     description:
       "Read to-dos from a source list. `from` accepts: " +
       "'inbox', 'today' (includes This Evening), 'anytime', 'upcoming', 'someday', 'logbook', " +
-      "'area' (needs name), 'tag' (needs name), 'project' (needs name or id). " +
+      "'trash', 'area' (id or name), 'tag' (name), 'project' (id or name). " +
       "Each to-do includes its activation datetime — when a reminder time is set, the activationDate field " +
       "is yyyy-mm-ddTHH:MM; otherwise date-only.",
     inputSchema: ListTodosInput,
@@ -130,6 +189,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "find_todos",
+    tier: "read",
     description: "Substring search across to-do names and notes (Anytime list). Returns up to `max` (default 50).",
     inputSchema: FindTodosInput,
     requiresToken: false,
@@ -137,6 +197,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "get_project",
+    tier: "read",
     description:
       "Return full detail for a single project: id, name, area, status, headings, todo count, due date, " +
       "activation date, tags, AND the project's notes body. Use this for context-loading big initiatives, " +
@@ -147,6 +208,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "list_by_deadline_window",
+    tier: "read",
     description:
       "Return to-dos whose deadline is on or before (today + daysAhead). Sorted by deadline ascending. " +
       "Use for 'what's due in the next N days?' workflows. Default window: 7 days.",
@@ -156,15 +218,19 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "list_areas",
-    description: "All Area names defined in Things.",
-    inputSchema: z.object({}),
+    tier: "read",
+    description:
+      "All Area names defined in Things. Pass includeIds for {id, name} pairs: names can repeat, and " +
+      "update_area and delete_areas take ids.",
+    inputSchema: ListAreasInput,
     requiresToken: false,
-    handler: () => listAreas(),
+    handler: (a) => listAreas(a),
   },
   {
     name: "list_tags",
+    tier: "read",
     description: "All tag names defined in Things.",
-    inputSchema: z.object({}),
+    inputSchema: NoInput,
     requiresToken: false,
     handler: () => listTags(),
   },
@@ -172,6 +238,7 @@ export const TOOLS: ToolDef[] = [
   // ---- snapshot + clone (templates-as-projects pattern) ----
   {
     name: "snapshot",
+    tier: "read",
     description:
       "Return the current Things state: Areas, Tags, and Projects. " +
       "Backed by a 60-second in-memory cache; pass `force: true` to bypass. " +
@@ -182,6 +249,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "clone_project",
+    tier: "reorganize",
     description:
       "Duplicate an existing project (with all headings + child to-dos) and rename / relocate the clone. " +
       "Pattern: keep 'Template: New Client', 'Template: Trip' etc. as projects in a Templates Area, " +
@@ -194,6 +262,7 @@ export const TOOLS: ToolDef[] = [
   // ---- navigation ----
   {
     name: "show",
+    tier: "navigate",
     description:
       "Navigate the Things UI to a list, area, project, tag, or to-do. " +
       "Use built-in list IDs like 'inbox', 'today', 'upcoming', or pass a `query` like 'Garden'.",
@@ -203,10 +272,144 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "search",
+    tier: "navigate",
     description: "Open the Things search UI, optionally with a query.",
     inputSchema: SearchInput,
     requiresToken: false,
     handler: (a, d) => search(a, d),
+  },
+
+  // ---- get one to-do ----
+  {
+    name: "get_todo",
+    tier: "read",
+    description:
+      "Full detail for one to-do by id: status, tags, area, project, dates (including when it was completed " +
+      "or canceled), and its whole notes body. For a project, use get_project.",
+    inputSchema: GetTodoInput,
+    requiresToken: false,
+    handler: (a) => getTodo(a),
+  },
+
+  // ---- areas and tags (AppleScript, D-017) ----
+  {
+    name: "create_area",
+    tier: "capture",
+    description: "Create a new Area, optionally with tags (tags must exist). Returns the new area's id.",
+    inputSchema: CreateAreaInput,
+    requiresToken: false,
+    handler: (a, d) => createAreaTool(a, d),
+  },
+  {
+    name: "update_area",
+    tier: "reorganize",
+    description: "Rename an Area, replace its tags, or collapse or expand it in the sidebar. By id.",
+    inputSchema: UpdateAreaInput,
+    requiresToken: true,
+    handler: (a, d) => updateAreaTool(a, d),
+  },
+  {
+    name: "create_tag",
+    tier: "capture",
+    description: "Create a new tag, optionally nested under an existing parent tag.",
+    inputSchema: CreateTagInput,
+    requiresToken: false,
+    handler: (a, d) => createTagTool(a, d),
+  },
+  {
+    name: "update_tag",
+    tier: "reorganize",
+    description: "Rename a tag (every item keeps it), nest it under another tag, or set its keyboard shortcut.",
+    inputSchema: UpdateTagInput,
+    requiresToken: true,
+    handler: (a, d) => updateTagTool(a, d),
+  },
+
+  // ---- status changes (URL scheme) ----
+  {
+    name: "cancel_todo",
+    tier: "reorganize",
+    description: "Mark a to-do canceled. It stays in Things and can be reopened.",
+    inputSchema: CancelTodoInput,
+    requiresToken: true,
+    handler: (a, d) => cancelTodo(a, d),
+  },
+  {
+    name: "complete_project",
+    tier: "reorganize",
+    description: "Mark a project complete. Its open to-dos are completed with it, as in the app.",
+    inputSchema: CompleteProjectInput,
+    requiresToken: true,
+    handler: (a, d) => completeProject(a, d),
+  },
+  {
+    name: "cancel_project",
+    tier: "reorganize",
+    description: "Mark a project canceled. It stays in Things and can be reopened.",
+    inputSchema: CancelProjectInput,
+    requiresToken: true,
+    handler: (a, d) => cancelProject(a, d),
+  },
+  {
+    name: "log_completed",
+    tier: "reorganize",
+    description: "Move completed and canceled items into the Logbook now, instead of waiting for Things to.",
+    inputSchema: NoInput,
+    requiresToken: true,
+    handler: (a, d) => logCompletedTool(a, d),
+  },
+
+  // ---- destructive (AppleScript, D-017) ----
+  {
+    name: "delete_todos",
+    tier: "destructive",
+    description:
+      "Move to-dos to the Things Trash, by id (1 to 50). They can be restored from the Trash in the app " +
+      "until it is emptied. Project ids are skipped; use delete_projects.",
+    inputSchema: DeleteTodosInput,
+    requiresToken: true,
+    handler: (a, d) => deleteTodos(a, d),
+    describe: (a) => describeDeleteTodos(a),
+  },
+  {
+    name: "delete_projects",
+    tier: "destructive",
+    description:
+      "Move projects, with their to-dos, to the Things Trash, by id (1 to 50). Restorable from the Trash " +
+      "in the app until it is emptied.",
+    inputSchema: DeleteProjectsInput,
+    requiresToken: true,
+    handler: (a, d) => deleteProjects(a, d),
+    describe: (a) => describeDeleteProjects(a),
+  },
+  {
+    name: "delete_areas",
+    tier: "destructive",
+    description:
+      "Delete Areas by id (1 to 50); list_areas with includeIds gives ids, and names can repeat. Things moves " +
+      "what was in them to the Trash, but a deleted area itself cannot be restored.",
+    inputSchema: DeleteAreasInput,
+    requiresToken: true,
+    handler: (a, d) => deleteAreas(a, d),
+    describe: (a) => describeDeleteAreas(a),
+  },
+  {
+    name: "delete_tag",
+    tier: "destructive",
+    description: "Delete a tag by name. Items that had it keep existing without it. Cannot be undone.",
+    inputSchema: DeleteTagInput,
+    requiresToken: true,
+    handler: (a, d) => deleteTagTool(a, d),
+    describe: (a) => describeDeleteTag(a),
+  },
+  {
+    name: "empty_trash",
+    tier: "destructive",
+    description: "Permanently delete everything in the Things Trash. Cannot be undone.",
+    inputSchema: NoInput,
+    requiresToken: true,
+    handler: (a, d) => emptyTrashTool(a, d),
+    describe: () => describeEmptyTrash(),
   },
 ];
 
@@ -219,6 +422,13 @@ export interface ToolCallResult {
   policyDecision: string;
 }
 
+export interface RunDeps {
+  log: (record: AuditRecord) => void;
+  confirm: Confirmer;
+}
+
+const DEFAULT_DEPS: RunDeps = { log: logCall, confirm: dialogConfirmer };
+
 /**
  * Execute a named tool with policy + audit. Validates input via the tool's
  * Zod schema before dispatch.
@@ -228,13 +438,27 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
   if (!tool) {
     return { ok: false, error: `Unknown tool: ${name}`, policyDecision: "n/a" };
   }
+  return runWithPolicy(tool, getToolPolicy(name), rawArgs, DEFAULT_DEPS);
+}
 
-  const policy = getToolPolicy(name);
+/**
+ * The policy and audit steps, in order: deny, validate, rate limit, owner
+ * confirmation, run. Every path writes exactly one audit row. Exported with
+ * its dependencies passed in, so the tests can drive it without Keychain,
+ * the audit database or a dialog.
+ */
+export async function runWithPolicy(
+  tool: ToolDef,
+  policy: ToolPolicy,
+  rawArgs: unknown,
+  deps: RunDeps,
+): Promise<ToolCallResult> {
+  const name = tool.name;
   const start = Date.now();
 
   // Deny first — don't even parse the args.
   if (policy.decision === "deny") {
-    logCall({
+    deps.log({
       tool: name,
       args: rawArgs,
       outcome: "denied",
@@ -248,7 +472,7 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
   const parsed = tool.inputSchema.safeParse(rawArgs);
   if (!parsed.success) {
     const msg = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-    logCall({
+    deps.log({
       tool: name,
       args: rawArgs,
       outcome: "error",
@@ -262,7 +486,7 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
   // Rate limit.
   if (policy.rateLimit && !checkAndRecordRateLimit(name, policy.rateLimit)) {
     const limStr = `${policy.rateLimit.count}/${policy.rateLimit.perSeconds}s`;
-    logCall({
+    deps.log({
       tool: name,
       args: parsed.data,
       outcome: "denied",
@@ -277,11 +501,39 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
     };
   }
 
+  // Owner confirmation on the Mac. The summary is shown, never logged.
+  if (policy.decision === "confirm") {
+    let summary: string;
+    try {
+      summary = tool.describe ? await tool.describe(parsed.data) : genericSummary(parsed.data);
+    } catch {
+      summary = genericSummary(parsed.data);
+    }
+    const approved = await deps.confirm({ tool: name, summary });
+    if (!approved) {
+      deps.log({
+        tool: name,
+        args: parsed.data,
+        outcome: "denied",
+        error: "not approved on the Mac",
+        durationMs: Date.now() - start,
+        policyDecision: policy.decision,
+      });
+      return {
+        ok: false,
+        error:
+          `${name} needs the owner's approval on the Mac, and it was not given ` +
+          "(Deny, no answer in time, or nobody at the Mac). Nothing was changed.",
+        policyDecision: policy.decision,
+      };
+    }
+  }
+
   const dryRun = policy.decision === "dry-run";
 
   try {
     const data = await tool.handler(parsed.data, dryRun);
-    logCall({
+    deps.log({
       tool: name,
       args: parsed.data,
       outcome: dryRun ? "dry-run" : "ok",
@@ -291,7 +543,7 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
     return { ok: true, data, policyDecision: policy.decision };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    logCall({
+    deps.log({
       tool: name,
       args: parsed.data,
       outcome: "error",
@@ -301,4 +553,36 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
     });
     return { ok: false, error: msg, policyDecision: policy.decision };
   }
+}
+
+/** For a confirm tool with no `describe`: its arguments, shortened. */
+export function genericSummary(args: unknown): string {
+  const text = JSON.stringify(args ?? {});
+  return `Arguments: ${text.length > 400 ? `${text.slice(0, 400)}...` : text}`;
+}
+
+/**
+ * How a tool is advertised to MCP clients. The description says what the
+ * current policy does with it, so a client (and the model) knows up front
+ * that a call will be refused or will wait for the owner. Annotations are
+ * hints only; the policy is what enforces.
+ */
+export function toolAdvertisement(t: ToolDef, decision: Decision): Tool {
+  const notes: string[] = [];
+  if (t.requiresToken) notes.push("Reorganize tool: requires Things URL auth-token from Keychain.");
+  if (decision === "confirm") notes.push("Asks the owner on the Mac before it runs; may be refused.");
+  if (decision === "deny") notes.push("Turned off by policy.");
+  if (decision === "dry-run") notes.push("Policy runs it as a dry run: nothing is changed.");
+  const readOnly = t.tier === "read" || t.tier === "navigate";
+  return {
+    name: t.name,
+    description: t.description + notes.map((n) => ` [${n}]`).join(""),
+    inputSchema: zodToJsonSchema(t.inputSchema, { $refStrategy: "none" }) as Tool["inputSchema"],
+    annotations: {
+      readOnlyHint: readOnly,
+      destructiveHint: t.tier === "destructive",
+      idempotentHint: readOnly,
+      openWorldHint: false,
+    },
+  };
 }
