@@ -4,6 +4,7 @@
   "description": "Local MCP server that exposes Things 3 as agent tools, via URL scheme + AppleScript. Token loaded from macOS Keychain.",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "engines": {
     "node": ">=20"
   },
