@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   LaunchAgent for things-mcp in relay mode when the relay runs on the same
-  Mac (DECISIONS.md D-016). It dials the relay's agent listener on loopback.
+  Mac (DECISIONS.md D-016). It dials the relay container's agent port,
+  published on 127.0.0.1 only.
   It must be a LaunchAgent, in the owner's GUI session: AppleScript to Things
   and the Keychain need it.
 

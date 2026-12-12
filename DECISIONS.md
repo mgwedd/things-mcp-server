@@ -6,33 +6,42 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
-## D-016 — Mac-only remote access: the relay on the Mac as its own user, behind Tailscale Funnel
+## D-016 — Mac-only remote access: the relay in a hardened container on the Mac, behind Tailscale Funnel
 
-**Context.** The owner wants Claude to reach Things with only the Mac, no Linux host. D-015 put the relay on Linux and rejected Funnel on the Mac because it would put an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session. That rejection was about running all of it in one process as the owner. It does not rule out running the same relay on the Mac with the same separation.
+**Context.** The owner wants Claude to reach Things with only the Mac, no Linux host, and wants it to need little upkeep: minimal overhead, one install step, always on. D-015 put the relay on Linux and rejected Funnel on the Mac because it would put an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session. That rejection was about running all of it in one process as the owner. It does not rule out running the same relay on the Mac with a real boundary around it.
 
 **Decision.** Keep D-015's split, and let both halves run on the Mac:
 
-- **The relay runs as `_thingsrelay`**, a hidden user with no shell, no home and no access to the owner's files, Keychain or Things. It is a LaunchDaemon (`deploy/macos/com.thingsmcp.relay-server.plist`). Its code lives in `/usr/local/lib/things-relay`, owned by root, so the relay cannot change it. Both listeners bind to `127.0.0.1`.
-- **`things-mcp` stays a LaunchAgent in the owner's session** and dials the relay's agent listener on loopback with the same Keychain-held bearer token. It still opens no listener.
-- **Public HTTPS comes from Tailscale Funnel**, proxying `https://<mac>.<tailnet>.ts.net` to `127.0.0.1:8787`. TLS ends in `tailscaled` on the Mac; Funnel's relay servers pass the encrypted stream through. `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` to the client address, overwriting any value the client sent, so the relay's Host allowlist and per-client rate limits work unchanged.
+- **The relay runs in a container** (`deploy/macos/Dockerfile`, `compose.yaml`). On macOS every container runs inside a small Linux VM, so the relay is separated from the owner's account by a hypervisor as well as by the container. The container runs as a non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, a memory, CPU and process cap, no folder from the Mac mounted, and its own bridge network. The image has node and the relay's runtime dependencies only (npm and yarn removed), is built from the checkout with no install scripts, and starts from a digest-pinned `node:22-alpine`.
+- **Only relay state is persistent**, on two named volumes: registered clients and refresh-token hashes (read-write), and the two credential hashes (read-only to the relay, written by one-shot containers with no network).
+- **Ports are published on the Mac's `127.0.0.1` only**: 8787 for Funnel, 8788 for the agent link. Inside the container the relay binds its own `eth0` address (new `@eth0:8787` listen syntax), because loopback inside a container cannot be published and binding every interface is still refused.
+- **`things-mcp` stays a LaunchAgent in the owner's session** and dials `127.0.0.1:8788` with the same Keychain-held bearer token. It still opens no listener.
+- **Public HTTPS comes from Tailscale Funnel**, proxying `https://<mac>.<tailnet>.ts.net` to `127.0.0.1:8787`. TLS ends in `tailscaled` on the Mac; Funnel's relay servers pass the encrypted stream through. `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` to the client address, overwriting any value the client sent.
+- **The relay trusts exactly one proxy hop in the container** (`THINGS_RELAY_TRUST_PROXY=1`), because `tailscaled`'s connection reaches it through the runtime's port forward rather than from loopback. Trusting every hop (`true`) is refused in code.
+- **An optional client allowlist** (`THINGS_RELAY_ALLOWED_CLIENTS`). The installer sets it to Anthropic's published outbound ranges (`160.79.104.0/21`, `153.61.208.0/20`), so registration, token, revocation, metadata and `/mcp` answer only Claude's servers. `/authorize` and `/consent` stay open, because the owner's browser loads them from wherever the owner is.
 - **The relay refuses credential files that every user can read or anyone else can write, and a state directory that every user can read.** This applies on Linux too.
-- `deploy/macos/install-relay.sh` sets all of this up and stops short of turning Funnel on; the owner runs `tailscale funnel --bg 8787` as a separate step.
+- **One installer, `deploy/macos/install-relay.sh`**, builds the image, sets up the token and passphrase, starts the container (`restart: unless-stopped`), installs the LaunchAgent, checks both ports, and then asks, defaulting to no, before turning on Funnel, before setting the Mac not to sleep on power, and (for Colima) before starting the runtime at login.
+
+**Runtime.** Any Docker-compatible runtime works; the documented choice is **OrbStack**: lowest idle cost of the options (its own figure is about 0.1% CPU at idle, memory grows and shrinks with use), starts at login from a setting, and needs no admin helper for anything the relay uses. It is free for personal use and closed source. **Colima** is the open-source fallback (MIT, `brew services start colima` for login, root needed only for a reachable VM IP, which the relay does not use), but it reserves 2 CPUs and 2 GiB by default; `colima start --cpu 1 --memory 1` is enough. *Docker Desktop* works but is heavier, installs a privileged helper and needs a paid licence for larger businesses. *Apple's `container` tool* needs macOS 26 and Apple silicon and does not yet document restart policies, start at login or compose, so it is not turnkey yet.
 
 **Alternatives.**
 
+- *The relay as a hidden macOS user (`_thingsrelay`) under launchd.* The first version of this decision. Lighter (no VM), but the boundary is a Unix user on the owner's own kernel, there is no sandbox beyond it, and setting it up needs `sudo` for `dscl`, a root-owned code folder and a LaunchDaemon. Replaced: the container gives a stronger boundary with no `sudo` at install.
 - *Cloudflare Tunnel.* Truly outbound-only and well hardened, but TLS ends at Cloudflare's edge, so Cloudflare sees bearer tokens, the passphrase on the consent page and every Things title and note that passes through. It also needs a domain on Cloudflare, or a quick tunnel whose URL changes on every start and so cannot be an OAuth issuer. Rejected for privacy.
 - *ngrok and similar hosted tunnels.* Same plaintext problem as Cloudflare.
-- *The relay in the `things-mcp` process, or as the owner's user.* One process to compromise for everything: the Things token, the audit key and the Keychain. Rejected; the separate user is the point.
+- *The relay in the `things-mcp` process, or as the owner's user.* One process to compromise for everything: the Things token, the audit key and the Keychain. Rejected.
 - *Keep the Linux relay (D-015).* Still supported and still the stronger isolation. This decision adds an option; it does not replace D-015.
 
 **Consequences.**
 
-- Pro: one machine, nothing to rent. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
+- Pro: one machine, nothing to rent, no `sudo` to install. The Mac opens no port on the LAN or router; Funnel traffic arrives over Tailscale's existing outbound connection.
 - Pro: no third party sees plaintext. TLS ends on the Mac.
-- Con: the public listener now runs on the Mac. A relay compromise lands as `_thingsrelay` on the owner's Mac rather than on a separate host: it cannot read the owner's files or Keychain, but it is local to the machine, so a macOS privilege-escalation bug would be one step away. The Linux relay keeps that on another host.
-- Con: there is no macOS equivalent of the systemd sandbox in D-015 (no seccomp, no `ProtectSystem`). The separate user is the boundary.
-- Con: the Funnel hostname is public and lasts as long as the machine's name. Anyone can reach the OAuth endpoints, as with any public relay.
-- Con: when the Mac sleeps or goes offline, Claude gets a connection error rather than "Things host is not connected".
+- Pro: a relay compromise lands in an unprivileged, read-only container inside a VM, with no view of the owner's files or Keychain.
+- Con: the container runtime's VM costs memory and a little battery. The relay itself uses about 30 MB.
+- Con: the IP allowlist rests on Anthropic's published ranges. If they change, Claude's calls get 403 until the list is updated; the relay logs every refusal with the address. The ranges are shared by every Anthropic customer, so the allowlist narrows who can try, and the passphrase and tokens remain the real gate.
+- Con: with one trusted hop, a process on the Mac that connects to `127.0.0.1:8787` directly can choose its own `X-Forwarded-For`. Local processes are already inside the boundary that matters (they run beside the Keychain), so this is accepted.
+- Con: the Funnel hostname is public and lasts as long as the machine's name.
+- Con: Things answers only while the Mac is awake and logged in. When it sleeps, Claude gets a connection error.
 - CLAUDE.md rule 7 is reworded: the rule is now "no listener in `things-mcp`", not "no listener on the Mac", and it names the only allowed shape for a relay on the Mac.
 
 ---

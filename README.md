@@ -227,26 +227,34 @@ Tailscale ACLs are worth adding: only the Mac's node may reach the relay on its 
 
 ### 6. Optional: remote access with only your Mac (Tailscale Funnel)
 
-The same relay can run on the Mac itself, so you need no Linux host. It runs as its own hidden user, `_thingsrelay`, which cannot read your files, Keychain or Things. Tailscale Funnel gives it a public HTTPS address and ends TLS on the Mac, so no other company sees your traffic. See D-016 in `DECISIONS.md` and the Mac-only variant in `SECURITY.md`.
+The same relay can run on the Mac itself, so you need no Linux host. It runs in a locked-down container: not as root, read-only, with every capability dropped, no access to your files, Keychain or Things, and its ports open on `127.0.0.1` only. Tailscale Funnel gives it a public HTTPS address and ends TLS on the Mac, so no other company sees your traffic. See D-016 in `DECISIONS.md` and the Mac-only variant in `SECURITY.md`.
 
-You need Tailscale for macOS (App Store or Standalone) with MagicDNS and HTTPS certificates on for your tailnet, and Funnel allowed for this Mac in your tailnet policy. The defaults allow it.
+You need:
+
+- **A container runtime.** [OrbStack](https://orbstack.dev) is the lightest and starts at login from its settings; it is free for personal use. [Colima](https://github.com/abiosoft/colima) is the open-source alternative: `brew install colima docker docker-compose && colima start --cpu 1 --memory 1`.
+- **Tailscale for macOS** (App Store or Standalone) with MagicDNS and HTTPS certificates on for your tailnet, and Funnel allowed for this Mac in your tailnet policy. The defaults allow it.
 
 ```sh
 cd ~/src/things-mcp-server            # wherever your checkout is
 npm ci && npm run build
-deploy/macos/install-relay.sh          # asks for your password via sudo, and for a relay passphrase
+deploy/macos/install-relay.sh          # asks for a relay passphrase; no sudo needed
 ```
 
-The installer creates `_thingsrelay`, installs the relay as a LaunchDaemon and `things-mcp` as a LaunchAgent, both on loopback, and checks that the relay answers. It does not make anything public. When you are ready:
-
-```sh
-tailscale funnel --bg 8787
-curl https://<your-mac>.<tailnet>.ts.net/.well-known/oauth-protected-resource/mcp   # from off your tailnet
-```
+The installer builds the relay image, starts the container, installs `things-mcp` as a LaunchAgent that dials it, and checks that both answer. Then it asks, each time defaulting to no, whether to turn on Funnel and whether to keep the Mac awake on power. If you say yes to Funnel, it prints the connector URL.
 
 In Claude, add a custom connector with the URL `https://<your-mac>.<tailnet>.ts.net/mcp`, enter your passphrase on the relay's page and choose Allow. The first tool call may ask for Keychain access to `relay-agent-token`: choose Always Allow.
 
-To turn public access off: `tailscale funnel --https=443 off`. To remove everything: `deploy/macos/uninstall-relay.sh --purge`. If the Mac sleeps, Claude cannot reach Things until it wakes.
+By default the relay answers only Claude's servers, by Anthropic's published outbound addresses, except for the sign-in pages your browser opens. If Claude cannot connect and the relay log (`docker compose -f deploy/macos/compose.yaml logs relay`) shows `refused ... not in THINGS_RELAY_ALLOWED_CLIENTS` for Claude's calls, Anthropic's addresses have changed: re-run the installer with `--no-ip-allowlist` and open an issue.
+
+**Always on.** The container restarts unless you stop it, and `things-mcp` restarts if it exits. Three things are up to you:
+
+- **Start the runtime at login.** OrbStack: Settings > General > Start at login. Colima: `brew services start colima` (the installer offers it).
+- **Stay logged in.** Things and the Keychain need your user session.
+- **Keep the Mac awake.** Things only answers while the Mac is awake. On power, `sudo pmset -c sleep 0` stops idle sleep and still lets the screen turn off; it is the same as System Settings > Battery > Options > "Prevent automatic sleeping on power adapter when the display is off". On battery the Mac still sleeps as usual, so plug it in for always on. Closing the lid sleeps a MacBook unless an external display is attached. To undo: `sudo pmset -c sleep 10` (or the minutes you had).
+
+**Battery cost off-grid.** An Apple silicon MacBook that is awake with its screen off typically draws a few watts, and the container adds little at idle (the relay itself uses about 30 MB). Over a day that can add up to tens of watt-hours, plus your charger's conversion loss. These are estimates, not measurements of your setup: check your battery monitor's draw with the Mac asleep and then awake with the screen off before you leave it on. If the cost is too high, leave sleep as it is and accept that Claude reaches Things only while the Mac is awake.
+
+To turn public access off: `tailscale funnel --https=443 off`. To remove everything: `deploy/macos/uninstall-relay.sh --purge`.
 
 ## Tools
 
