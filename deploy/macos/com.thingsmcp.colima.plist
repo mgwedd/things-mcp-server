@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent that starts the relay's Colima VM at login (DECISIONS.md D-016).
+  It runs only the things-relay profile, never Colima's default one, so it
+  does not touch any other Colima VM on this Mac. The VM keeps the size and
+  mounts install-relay.sh created it with; the relay container inside it
+  comes back on its own (restart: unless-stopped).
+
+  colima start, with its foreground flag, stays running and stops the VM when launchd
+  stops it, so logging out or booting the agent out shuts the VM down
+  cleanly. If the VM is already running, colima start exits 0 at once, and
+  KeepAlive leaves it alone; it restarts colima only after a failed start.
+
+  install-relay.sh fills in @COLIMA@, @PATH@ and @HOME@ and installs this as
+  ~/Library/LaunchAgents/com.thingsmcp.colima.plist.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.thingsmcp.colima</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@COLIMA@</string>
+		<string>start</string>
+		<string>things-relay</string>
+		<string>--foreground</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@PATH@</string>
+		<key>HOME</key>
+		<string>@HOME@</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/things-relay-colima.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/things-relay-colima.log</string>
+</dict>
+</plist>

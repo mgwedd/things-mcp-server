@@ -1,0 +1,60 @@
+# The Things relay on the Mac, in a hardened container (DECISIONS.md D-016).
+# install-relay.sh runs this; you should not need to by hand. It reads two
+# values from deploy/macos/relay.env, which the installer writes:
+#
+#   THINGS_RELAY_PUBLIC_URL       https://<this-mac>.<tailnet>.ts.net
+#   THINGS_RELAY_ALLOWED_CLIENTS  Anthropic's outbound ranges, or empty
+#
+# install-relay.sh runs it in the relay's own Colima VM; it also works with
+# other Docker-compatible runtimes, such as OrbStack, if run by hand.
+
+name: things-relay
+
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/macos/Dockerfile
+    image: things-relay:local
+    env_file: relay.env
+    user: node
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Reachable from this Mac only. Tailscale Funnel forwards to 8787;
+    # things-mcp dials 8788. Nothing else on your network can connect.
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8788:8788"
+    # No host folders: only the relay's own state and its two credential
+    # hashes, each on a named volume. The relay mounts the hashes read-only.
+    volumes:
+      - state:/var/lib/things-relay/state
+      - credentials:/var/lib/things-relay/credentials:ro
+    networks: [relay]
+    restart: unless-stopped
+    init: true
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
+
+volumes:
+  state:
+    name: things-relay-state
+  # Created and filled by install-relay.sh through one-shot containers, so
+  # compose treats it as external; uninstall-relay.sh --purge removes it.
+  credentials:
+    name: things-relay-credentials
+    external: true
+
+networks:
+  relay:
+    name: things-relay

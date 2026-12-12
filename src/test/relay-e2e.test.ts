@@ -64,6 +64,8 @@ describe("relay end to end", () => {
       refreshTokenTtlSec: 86400,
       requestTimeoutMs: 5000,
       maxClients: 5,
+      trustProxy: "loopback",
+      allowedClients: undefined,
     };
     relay = createRelay(config, { store: new MemoryStateStore(), disableRateLimit: true });
     publicServer.on("request", relay.publicApp);

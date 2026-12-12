@@ -113,7 +113,7 @@ The recipient-equivalent for Things is the destination list/area/heading and the
 
 Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Mac.
 
-**Shape.** Claude reaches a public HTTPS relay on a Linux host. The Mac dials out to the relay's agent listener over Tailscale and long-polls for work. The Mac never accepts an inbound connection.
+**Shape.** Claude reaches a public HTTPS relay on a Linux host, or in a container on the Mac itself (see the Mac-only variant below). `things-mcp` on the Mac dials out to the relay's agent listener (over Tailscale, or loopback when both run on the Mac) and long-polls for work. `things-mcp` never accepts an inbound connection.
 
 | Asset | Where it lives | Who can use it |
 |---|---|---|
@@ -138,6 +138,24 @@ Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Ma
 - *Consent lockout as a nuisance.* The lockout is global, so someone who registers a client and guesses wrong five times can block consent for 15 minutes. This blocks new sign-ins only; existing connections keep working.
 - *The relay's TLS edge.* Caddy and the ACME CA are trusted.
 - *Approval UI.* Claude's connector permission prompts replace Cowork's. Audit rows are still written on the Mac for every call.
+
+### Mac-only variant (D-016)
+
+The same relay can run on the Mac itself, in a container, behind Tailscale Funnel, with no Linux host. Everything above still applies, with these differences.
+
+- **Separation is by container and VM, not by host.** The container runs inside a Colima VM used only for the relay, with none of the Mac's folders shared into it (Colima shares your home folder, writable, unless told otherwise; the installer turns that off). The relay runs as a non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, memory, CPU and process limits, and no folder from the Mac. It cannot read your files, your Keychain or Things. `things-mcp` still runs as you and still opens no listener.
+- **Only relay state persists**, on two named volumes: clients and refresh-token hashes, and the credential hashes, which the relay mounts read-only.
+- **TLS ends on the Mac.** Funnel's relay servers carry the encrypted stream; `tailscaled` on the Mac decrypts it and hands it to `127.0.0.1:8787`, which the runtime forwards into the container. Tailscale and Funnel are trusted in place of Caddy and the ACME CA. No other company sees plaintext. Cloudflare Tunnel was rejected because Cloudflare would.
+- **Forwarded headers.** `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` itself, replacing anything the client sent. The container trusts exactly one proxy hop, so per-client rate limits and the allowlist key on the real client address, and a client cannot prepend a fake one.
+- **Client allowlist.** By default only Anthropic's published outbound ranges reach registration, token, revocation, metadata and `/mcp`. Refusals are logged with the address. `/authorize` and `/consent` stay open to any address, because your browser loads them; the passphrase, its lockout and the rate limits guard them. `--no-ip-allowlist` turns it off.
+- **The ports are on `127.0.0.1` only.** Nothing on your network can reach them. Any local process can connect, so the agent token keeps them off the agent link, as on the tailnet.
+- **Files.** The relay refuses to start if a credential file is readable by every user or writable by others, or if the state directory is readable by every user.
+
+**What it does not protect against, beyond the Linux case.**
+- *A relay compromise is local.* It lands in the container on the Mac that holds your data. It cannot see your files or Keychain, but a container or VM escape bug would be one step from there. If that worries you, the Linux relay (D-015) keeps the public listener off the Mac.
+- *Local processes and forwarded headers.* A process on the Mac that talks to `127.0.0.1:8787` directly can set its own `X-Forwarded-For` and so pass the allowlist. It still needs the passphrase or a token for anything that matters.
+- *The allowlist is shared.* Anthropic's ranges carry every Anthropic customer's connector calls. Someone who adds your URL as a connector in their own Claude account gets past the allowlist and can still trigger the consent lockout. They still cannot connect without your passphrase.
+- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --bg 8787 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
 
 ## Out of scope
 

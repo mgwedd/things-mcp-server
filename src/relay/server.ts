@@ -1,7 +1,7 @@
 /**
  * The relay's two HTTP surfaces.
  *
- * publicApp (behind Caddy, reachable from the internet):
+ * publicApp (behind Caddy or Tailscale Funnel, reachable from the internet):
  *   /.well-known/*, /register, /authorize, /token, /revoke   SDK OAuth router
  *   POST /consent                                            owner passphrase form
  *   POST /mcp                                                MCP Streamable HTTP, bearer required
@@ -51,6 +51,18 @@ function log(line: string): void {
   process.stderr.write(`things-relay: ${line}\n`);
 }
 
+/**
+ * Pages the owner's browser loads during sign-in. They come from wherever the
+ * owner is, not from Claude's servers, so a client allowlist cannot cover them.
+ * The passphrase, its lockout and the rate limits guard them instead.
+ */
+const BROWSER_PATHS = new Set(["/authorize", "/consent"]);
+
+function isBrowserPath(path: string): boolean {
+  const p = path.toLowerCase().replace(/\/+$/, "");
+  return BROWSER_PATHS.has(p);
+}
+
 function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -78,9 +90,23 @@ export function createRelay(config: RelayConfig, opts: CreateRelayOptions): Rela
   // ------------------------------------------------------------ public ---
   const publicApp = express();
   publicApp.disable("x-powered-by");
-  // Caddy terminates TLS on the same host; trust only a loopback proxy so
-  // rate limits key on the real client address and nobody can spoof it.
-  publicApp.set("trust proxy", "loopback");
+  // The TLS proxy (Caddy, or Tailscale on the Mac) sets X-Forwarded-For.
+  // Trust only that proxy, so rate limits and the allowlist key on the real
+  // client address and nobody can spoof it. Default "loopback"; the container
+  // uses one hop, because Tailscale reaches it through the runtime's port
+  // forward and overwrites the header.
+  publicApp.set("trust proxy", config.trustProxy);
+  const allowed = config.allowedClients;
+  if (allowed) {
+    publicApp.use((req, res, next) => {
+      if (isBrowserPath(req.path) || allowed.allows(req.ip)) {
+        next();
+        return;
+      }
+      log(`refused ${req.method} ${req.path} from ${req.ip ?? "unknown"}: not in THINGS_RELAY_ALLOWED_CLIENTS`);
+      res.status(403).type("text").send("Forbidden");
+    });
+  }
   publicApp.use(hostHeaderValidation([config.publicUrl.hostname]));
   publicApp.use(securityHeaders);
 

@@ -20,3 +20,4 @@ dist/
 # policy lives at ~/Library/Application Support/things-mcp/policy.yaml and is
 # never in the repo)
 config/policy.local.yaml
+deploy/macos/relay.env
