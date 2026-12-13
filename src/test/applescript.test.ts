@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AS_HELPERS, AppleScriptError, runScript, summarizeStderr, todoListScript } from "../applescript.js";
+import { AS_HELPERS, AppleScriptError, deadlineWindowScript, runScript, summarizeStderr, todoListScript } from "../applescript.js";
 
 /**
  * Lines of `script` that sit outside both `tell application "Things3"` and
@@ -33,7 +33,7 @@ const THINGS_TERMS = [/\bdue date\b/, /\bactivation date\b/, /\btag names\b/, /\
 
 describe("AppleScript scripts", () => {
   it("compile Things terms only inside a Things block", () => {
-    for (const script of [AS_HELPERS, todoListScript("Today")]) {
+    for (const script of [AS_HELPERS, todoListScript("Today"), deadlineWindowScript(7)]) {
       for (const line of linesOutsideThings(script)) {
         for (const term of THINGS_TERMS) {
           assert.ok(!term.test(line), `Things term outside a Things block: ${line}`);
@@ -46,6 +46,18 @@ describe("AppleScript scripts", () => {
     const helpers = AS_HELPERS.trim();
     assert.match(helpers, /^using terms from application "Things3"/);
     assert.match(helpers, /end using terms from$/);
+  });
+
+  it("read deadlines without a whose clause, which fails on a to-do with no deadline", () => {
+    const script = deadlineWindowScript(7);
+    assert.doesNotMatch(script, /\bwhose\b/);
+    assert.match(script, /set theDues to due date of to dos of list listName/);
+    assert.match(script, /\{"Inbox", "Anytime", "Upcoming"\}/);
+    assert.match(script, /if d is not missing value then\s+if d is less than or equal to cutoff/);
+  });
+
+  it("compute the cutoff outside the Things block", () => {
+    assert.ok(linesOutsideThings(deadlineWindowScript(3)).includes("set cutoff to (current date) + 3 * days"));
   });
 
   it("escape the list name", () => {

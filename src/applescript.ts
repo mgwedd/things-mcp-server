@@ -423,26 +423,49 @@ export function parseTodoDetail(raw: string): TodoDetail | null {
 }
 
 /**
+ * The script behind `getTodosByDeadlineWindow`. It never uses a `whose` clause
+ * on `due date`: Things evaluates that comparison on every to-do, and one with
+ * no deadline fails it with "Can't make missing value into type date" (-1700).
+ * Instead it reads each list's ids and deadlines in one call each and filters
+ * here. `current date` runs outside the Things block. Upcoming holds scheduled
+ * to-dos that Anytime leaves out; a to-do in more than one list is listed once.
+ */
+export function deadlineWindowScript(daysAhead: number): string {
+  return `${AS_HELPERS}
+set cutoff to (current date) + ${Math.floor(daysAhead)} * days
+set seen to {}
+set rows to {}
+tell application "Things3"
+  repeat with listRef in {"Inbox", "Anytime", "Upcoming"}
+    set listName to listRef as string
+    set theIds to id of to dos of list listName
+    set theDues to due date of to dos of list listName
+    repeat with i from 1 to count of theIds
+      set d to item i of theDues
+      set tid to (item i of theIds) as string
+      if d is not missing value then
+        if d is less than or equal to cutoff and seen does not contain tid then
+          set end of seen to tid
+          set end of rows to my todoRow(to do id tid)
+        end if
+      end if
+    end repeat
+  end repeat
+end tell
+set AppleScript's text item delimiters to "${ROW_SEP}"
+return rows as string
+`;
+}
+
+/**
  * Returns to-dos with a due date set within the next `daysAhead` days,
- * sorted by due date ascending. Uses AppleScript `whose` for efficiency.
+ * sorted by due date ascending.
  */
 export async function getTodosByDeadlineWindow(daysAhead: number): Promise<TodoSummary[]> {
   if (!Number.isFinite(daysAhead) || daysAhead < 0) {
     throw new Error(`daysAhead must be a non-negative number, got ${daysAhead}`);
   }
-  const script = `${AS_HELPERS}
-tell application "Things3"
-  set cutoff to (current date) + ${Math.floor(daysAhead)} * days
-  set theTodos to (to dos of list "Anytime") whose due date is not missing value and due date is less than or equal to cutoff
-  set rows to {}
-  repeat with t in theTodos
-    set end of rows to my todoRow(t)
-  end repeat
-  set AppleScript's text item delimiters to "${ROW_SEP}"
-  return rows as string
-end tell
-`;
-  const raw = await runScript(script);
+  const raw = await runScript(deadlineWindowScript(daysAhead));
   const todos = parseTodoTsv(raw);
   // Sort ascending by dueDate (lexicographic works for yyyy-mm-dd).
   return todos.sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999"));
