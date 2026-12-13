@@ -51,8 +51,9 @@ describe("AppleScript scripts", () => {
   it("read deadlines without a whose clause, which fails on a to-do with no deadline", () => {
     const script = deadlineWindowScript(7);
     assert.doesNotMatch(script, /\bwhose\b/);
-    assert.match(script, /set theDues to due date of to dos of list listName/);
+    assert.match(script, /repeat with t in to dos of list \(listRef as string\)/);
     assert.match(script, /\{"Inbox", "Anytime", "Upcoming"\}/);
+    assert.match(script, /try\s+set d to due date of t\s+end try/);
     assert.match(script, /if d is not missing value then\s+if d is less than or equal to cutoff/);
   });
 
