@@ -73,6 +73,7 @@ describe("relay connection logging on the Mac", () => {
       baseUrl: new URL("http://127.0.0.1:1"),
       token: "secret-agent-token",
       maxBackoffMs: 2,
+      unauthorizedRetryMs: 2,
       fetchImpl,
       log: (l) => lines.push(l),
     });
@@ -81,7 +82,7 @@ describe("relay connection logging on the Mac", () => {
     await t.close();
     assert.deepEqual(lines, [
       "cannot reach the relay (ECONNREFUSED); retrying",
-      "cannot reach the relay (poll returned HTTP 401 (agent token rejected)); retrying",
+      "ERROR: the relay rejected the agent token (HTTP 401). Remote access is down until the relay has this Mac's token hash; trying again in 0 s",
       "connected",
     ]);
     assert.ok(lines.every((l) => !l.includes("secret-agent-token")));

@@ -29,6 +29,7 @@ import {
   type ItemInfo,
   type ItemKind,
 } from "../applescript-write.js";
+import { NothingChangedError } from "../errors.js";
 import { getThingsToken } from "../keychain.js";
 import {
   CancelProjectInput,
@@ -84,7 +85,7 @@ export async function updateAreaTool(args: z.infer<typeof UpdateAreaInput>, dryR
     ...(args.tags !== undefined ? { tags: args.tags } : {}),
     ...(args.collapsed !== undefined ? { collapsed: args.collapsed } : {}),
   };
-  if (!(await updateArea(args.id, changes))) throw new Error(`Area not found: id ${args.id}`);
+  if (!(await updateArea(args.id, changes))) throw new NothingChangedError(`Area not found: id ${args.id}`);
   return { message: `Updated area ${args.id}` };
 }
 
@@ -93,7 +94,7 @@ export async function updateAreaTool(args: z.infer<typeof UpdateAreaInput>, dryR
 export async function createTagTool(args: z.infer<typeof CreateTagInput>, dryRun: boolean): Promise<ToolResult> {
   if (dryRun) return { message: `Dry run: would create tag "${args.name}".`, dryRun: true };
   if ((await createTag(args.name, args.parent)) === "no-parent") {
-    throw new Error(`Parent tag not found: "${args.parent}"; nothing was created`);
+    throw new NothingChangedError(`Parent tag not found: "${args.parent}"`);
   }
   return { message: `Created tag "${args.name}"${args.parent ? ` under "${args.parent}"` : ""}` };
 }
@@ -107,8 +108,8 @@ export async function updateTagTool(args: z.infer<typeof UpdateTagInput>, dryRun
     ...(args.shortcut !== undefined ? { shortcut: args.shortcut } : {}),
   };
   const out = await updateTag(args.name, changes);
-  if (out === "missing") throw new Error(`Tag not found: "${args.name}"`);
-  if (out === "no-parent") throw new Error(`Parent tag not found: "${args.parent}"; nothing was changed`);
+  if (out === "missing") throw new NothingChangedError(`Tag not found: "${args.name}"`);
+  if (out === "no-parent") throw new NothingChangedError(`Parent tag not found: "${args.parent}"`);
   return { message: `Updated tag "${args.name}"` };
 }
 
@@ -206,7 +207,7 @@ export const describeDeleteAreas = (a: z.infer<typeof DeleteAreasInput>) => desc
 export async function deleteTagTool(args: z.infer<typeof DeleteTagInput>, dryRun: boolean): Promise<ToolResult> {
   await requireToken();
   if (dryRun) return { message: `Dry run: would delete tag "${args.name}".`, dryRun: true };
-  if (!(await deleteTag(args.name))) throw new Error(`Tag not found: "${args.name}"`);
+  if (!(await deleteTag(args.name))) throw new NothingChangedError(`Tag not found: "${args.name}"`);
   return { message: `Deleted tag "${args.name}"` };
 }
 

@@ -10,7 +10,7 @@
  * or logs titles beyond what the caller asked for.
  */
 
-import { escapeAppleScript, ROW_SEP, runScript, TSV_SEP } from "./applescript.js";
+import { escapeAppleScript, RAISE_UNLESS_MISSING, ROW_SEP, runScript, TSV_SEP } from "./applescript.js";
 
 export type ItemKind = "to do" | "project" | "area";
 
@@ -44,7 +44,7 @@ export function itemsInfoScript(kind: ItemKind, ids: string[]): string {
       set x to ${kind} id theId
       set nm to name of x
       set k to class of x
-    on error
+    ${RAISE_UNLESS_MISSING}
       set end of rows to theId & "${TSV_SEP}missing${TSV_SEP}${TSV_SEP}0"
       set x to missing value
     end try
@@ -106,7 +106,7 @@ export function deleteItemsScript(kind: ItemKind, ids: string[]): string {
         delete x
         set end of rows to theId & "${TSV_SEP}deleted"
       end if
-    on error
+    ${RAISE_UNLESS_MISSING}
       set end of rows to theId & "${TSV_SEP}missing"
     end try
   end repeat
@@ -138,7 +138,7 @@ export function parseDeleteResult(raw: string): DeleteResult {
 }
 
 export async function deleteItems(kind: ItemKind, ids: string[]): Promise<DeleteResult> {
-  return parseDeleteResult(await runScript(deleteItemsScript(kind, ids)));
+  return parseDeleteResult(await runScript(deleteItemsScript(kind, ids), { write: true }));
 }
 
 /** Tags have unique names in Things, so a tag is found by name. */
@@ -147,7 +147,7 @@ export function deleteTagScript(name: string): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
   delete t
@@ -157,7 +157,7 @@ end tell
 }
 
 export async function deleteTag(name: string): Promise<boolean> {
-  return (await runScript(deleteTagScript(name))).trim() === "deleted";
+  return (await runScript(deleteTagScript(name), { write: true })).trim() === "deleted";
 }
 
 export function tagInfoScript(name: string): string {
@@ -165,7 +165,7 @@ export function tagInfoScript(name: string): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
   set n to 0
@@ -191,7 +191,7 @@ end tell
 }
 
 export async function emptyTrash(): Promise<void> {
-  await runScript(emptyTrashScript());
+  await runScript(emptyTrashScript(), { write: true });
 }
 
 export function trashCountScript(): string {
@@ -219,7 +219,7 @@ end tell
 }
 
 export async function createArea(name: string, tags?: string[]): Promise<string> {
-  return (await runScript(createAreaScript(name, tags))).trim();
+  return (await runScript(createAreaScript(name, tags), { write: true })).trim();
 }
 
 export interface AreaChanges {
@@ -237,7 +237,7 @@ export function updateAreaScript(id: string, changes: AreaChanges): string {
   try
     set a to area id "${escapeAppleScript(id)}"
     get name of a
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
 ${lines.map((l) => `  ${l}`).join("\n")}
@@ -247,7 +247,7 @@ end tell
 }
 
 export async function updateArea(id: string, changes: AreaChanges): Promise<boolean> {
-  return (await runScript(updateAreaScript(id, changes))).trim() === "updated";
+  return (await runScript(updateAreaScript(id, changes), { write: true })).trim() === "updated";
 }
 
 // ------------------------------- tags --------------------------------------
@@ -258,7 +258,7 @@ export function createTagScript(name: string, parent?: string): string {
     ? `  try
     set p to tag "${escapeAppleScript(parent)}"
     get name of p
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "no-parent"
   end try
 `
@@ -272,7 +272,7 @@ end tell
 }
 
 export async function createTag(name: string, parent?: string): Promise<"created" | "no-parent"> {
-  const out = (await runScript(createTagScript(name, parent))).trim();
+  const out = (await runScript(createTagScript(name, parent), { write: true })).trim();
   if (out === "created" || out === "no-parent") return out;
   throw new Error(`unexpected answer from Things: ${out.slice(0, 80)}`);
 }
@@ -289,7 +289,7 @@ export function updateTagScript(name: string, changes: TagChanges): string {
     lines.push(`try
     set p to tag "${escapeAppleScript(changes.parent)}"
     get name of p
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "no-parent"
   end try`);
     lines.push("set parent tag of t to p");
@@ -301,7 +301,7 @@ export function updateTagScript(name: string, changes: TagChanges): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
 ${lines.map((l) => `  ${l}`).join("\n")}
@@ -311,7 +311,7 @@ end tell
 }
 
 export async function updateTag(name: string, changes: TagChanges): Promise<"updated" | "missing" | "no-parent"> {
-  const out = (await runScript(updateTagScript(name, changes))).trim();
+  const out = (await runScript(updateTagScript(name, changes), { write: true })).trim();
   if (out === "updated" || out === "missing" || out === "no-parent") return out;
   throw new Error(`unexpected answer from Things: ${out.slice(0, 80)}`);
 }
@@ -327,5 +327,5 @@ end tell
 }
 
 export async function logCompleted(): Promise<void> {
-  await runScript(logCompletedScript());
+  await runScript(logCompletedScript(), { write: true });
 }

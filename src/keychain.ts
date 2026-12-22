@@ -81,6 +81,11 @@ export async function hasSecret(account: string): Promise<boolean> {
   }
 }
 
+/** Puts a fake secret in the cache, so tests never read the Keychain. */
+export function cacheSecretForTests(account: string, value: string): void {
+  cache.set(account, value);
+}
+
 /**
  * Zero all cached secrets. Call on SIGTERM / shutdown.
  */

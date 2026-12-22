@@ -32,6 +32,30 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 - Con: confirm tools wait up to 25 seconds, and do not work unattended. Set one to `allow` in the override to change that.
 - Con: the AppleScript for area and tag properties (`collapsed`, `keyboard shortcut`, `parent tag`) follows the Things dictionary but has fewer real-Mac test runs than the URL-scheme tools.
 
+## D-021 — Safe to drive unattended
+
+(D-019 and D-020 are mac-mcp-relay's, which shares this numbering.)
+
+**Context.** An agent now uses these tools through mac-mcp-relay with nobody watching. `open` exits 0 whatever Things does with a URL, so a write to a missing item looked successful, creates returned no id, and one call could run for two minutes against the relay's 60 s limit. A client in that position repeats writes it cannot confirm.
+
+**Decision.**
+
+- **Writes by id** first ask Things, by AppleScript, what the id is. A missing id or the wrong kind fails and sends nothing; a bulk update checks all of them first.
+- **Creates** stay on the URL scheme, then report the new id: the ids of items with that exact title are read before and after `open`, and the new one is returned. If none appears, the result is "outcome unknown". Creates run one at a time in the process, so two calls with the same title cannot take each other's id; the wait counts against the call's budget. The alternatives were creating by AppleScript, which has no checklist items, headings, "This Evening", reminders or natural-language dates (D-001), and x-callback-url, which needs an app bundle registered to receive the callback.
+- **One budget per call** of 50 s, shared by AppleScript, `open` and the owner dialog. No step starts after it is spent. A write that fails or overruns once something was sent says the outcome is unknown, unless the answer shows nothing changed: Things said the item or parent tag does not exist, or macOS refused the Apple event (-1743) before any URL was sent.
+- **Strict inputs.** Unknown arguments are rejected; `bulk_reorganize` accepts only updates with the documented fields, 50 at most; `bulk_create` takes 50 items at most, with one-line, trimmed titles.
+- **Hints** say what a tool does: overwriting and ending tools are destructive, `show` and `search` are not read-only, and only repeatable calls are idempotent.
+
+**Consequences.**
+
+- Pro: a success means the item was there, or the new one is.
+- Con: a write costs one more AppleScript round trip, a create two or more.
+- Con: an id check cannot see a wrong or reset auth token; Things rejects the URL and the call still reports success.
+- Con: a create of the same title by someone else in the same seconds would be reported too.
+- Con: when the budget runs out, the running `osascript` or `open` is killed, but Things may already have acted on what it was sent.
+
+---
+
 ## D-018 — The relay's VM is supervised by a watchdog, and its build compiles the relay alone
 
 **Context.** The relay's Colima VM stopped about 40 minutes after install and nothing started it again. The LaunchAgent ran `colima start` in the foreground with KeepAlive on failure, but the installer had already started the VM, so the agent's start returned at once with success and launchd never ran it again. Separately, the image build compiled the whole project, which peaks near 260 MiB in tsc, inside a 512 MiB VM that also runs Docker.

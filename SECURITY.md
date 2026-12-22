@@ -111,6 +111,8 @@ The recipient-equivalent for Things is the destination list/area/heading and the
 
 ## Remote access (relay, D-015)
 
+The relay now in use is [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), whose `SECURITY.md` covers it. What follows describes the relay still in this repo for rollback; what it says about the Mac agent holds for both.
+
 Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Mac.
 
 **Shape.** Claude reaches a public HTTPS relay on a Linux host, or in a container on the Mac itself (see the Mac-only variant below). `things-mcp` on the Mac dials out to the relay's agent listener (over Tailscale, or loopback when both run on the Mac) and long-polls for work. `things-mcp` never accepts an inbound connection.

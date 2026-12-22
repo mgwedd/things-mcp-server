@@ -11,11 +11,18 @@
 
 import { spawn } from "node:child_process";
 
+import { markWrite, stepTimeout } from "./deadline.js";
+
 export class AppleScriptError extends Error {
   constructor(message: string, public readonly stderr: string) {
     super(message);
     this.name = "AppleScriptError";
   }
+}
+
+/** macOS refused the Apple event, so Things never received it. */
+export function isNotPermitted(err: unknown): boolean {
+  return err instanceof AppleScriptError && err.stderr.includes("(-1743)");
 }
 
 /** Longer than any healthy read; shorter than the relay's 60 s request timeout. */
@@ -36,10 +43,22 @@ export interface RunScriptOptions {
   timeoutMs?: number;
   /** For tests: the executable to run instead of osascript. */
   command?: string;
+  /** The script changes Things, so its outcome is unknown if it fails. */
+  write?: boolean;
+}
+
+/** Stands in for osascript in tests, so none of them talks to Things. */
+type ScriptExec = (script: string) => Promise<string>;
+let scriptExec: ScriptExec | undefined;
+
+export function setScriptExecForTests(exec: ScriptExec | undefined): void {
+  scriptExec = exec;
 }
 
 export async function runScript(script: string, opts: RunScriptOptions = {}): Promise<string> {
-  const timeoutMs = opts.timeoutMs ?? SCRIPT_TIMEOUT_MS;
+  const timeoutMs = stepTimeout(opts.timeoutMs ?? SCRIPT_TIMEOUT_MS);
+  if (opts.write) markWrite();
+  if (scriptExec && !opts.command) return scriptExec(script);
   return new Promise((resolve, reject) => {
     const proc = spawn(opts.command ?? "osascript", ["-e", script]);
     let stdout = "";
@@ -113,6 +132,19 @@ on safeStr(v)
   end try
 end safeStr
 
+-- A tab or a record separator inside a title or a note would shift the
+-- columns of the row, so both become spaces.
+on clean(v)
+  set s to my safeStr(v)
+  set oldDelimiters to AppleScript's text item delimiters
+  set AppleScript's text item delimiters to {tab, "␞"}
+  set parts to text items of s
+  set AppleScript's text item delimiters to " "
+  set s to parts as string
+  set AppleScript's text item delimiters to oldDelimiters
+  return s
+end clean
+
 on zpad(n)
   set s to n as string
   if (count of s) is 1 then return "0" & s
@@ -152,20 +184,20 @@ on todoRow(t)
   set theStatus to (status of t) as string
   set theTags to ""
   try
-    set theTags to my safeStr(tag names of t)
+    set theTags to my clean(tag names of t)
   end try
   set theArea to ""
   try
-    set theArea to name of area of t
+    set theArea to my clean(name of area of t)
   end try
   set theProject to ""
   try
-    set theProject to name of project of t
+    set theProject to my clean(name of project of t)
   end try
   return (id of t as string) & "${TSV_SEP}" & ¬
-    my safeStr(name of t) & "${TSV_SEP}" & ¬
+    my clean(name of t) & "${TSV_SEP}" & ¬
     theStatus & "${TSV_SEP}" & ¬
-    my safeStr(notes of t) & "${TSV_SEP}" & ¬
+    my clean(notes of t) & "${TSV_SEP}" & ¬
     theTags & "${TSV_SEP}" & ¬
     theArea & "${TSV_SEP}" & ¬
     theProject & "${TSV_SEP}" & ¬
@@ -217,27 +249,64 @@ export interface ProjectDetail extends ProjectInfo {
 
 // ----------------------- to-do queries -------------------------------------
 
+/** A window into a list: only these rows are read from Things. */
+export interface Page {
+  offset: number;
+  limit: number;
+}
+
+export const DEFAULT_PAGE: Page = { offset: 0, limit: 100 };
+
+export interface TodoPage {
+  /** Matching to-dos in the whole list, not only in this window. */
+  total: number;
+  items: TodoSummary[];
+}
+
+/** Printed by a script when the area, tag or project it names does not exist. */
+export const MISSING = "␂MISSING␂";
+
+/**
+ * Lookup errors that say nothing about whether the item exists: no permission
+ * (-1743), Things not running (-600, -609) or not answering (-1712). They are
+ * re-raised instead of being read as "not found".
+ */
+export const RAISE_UNLESS_MISSING = `on error errText number errNum
+    if errNum is in {-1743, -600, -609, -1712} then error errText number errNum`;
+
+/**
+ * Serializes the to-dos of `theItems` that fall in the page, counting all of
+ * them in `total`. Used inside a Things block.
+ */
+function pageLoop(items: string, page: Page, skipProjects: boolean): string {
+  const first = Math.floor(page.offset);
+  const last = first + Math.floor(page.limit);
+  const body = `if total is greater than or equal to ${first} and total is less than ${last} then set end of rows to my todoRow(t)
+      set total to total + 1`;
+  return `repeat with t in (${items})
+      ${skipProjects ? `if class of t is not project then\n      ${body}\n      end if` : body}
+    end repeat`;
+}
+
+const PAGE_RESULT = `set AppleScript's text item delimiters to "${ROW_SEP}"
+  return (total as string) & "${ROW_SEP}" & (rows as string)`;
+
 /**
  * Returns to-dos from a built-in list ("Inbox", "Today", "Anytime",
  * "Upcoming", "Someday", "Logbook", "Tomorrow").
  */
-export async function getTodos(listName: string): Promise<TodoSummary[]> {
-  const raw = await runScript(todoListScript(listName));
-  return parseTodoTsv(raw);
+export async function getTodos(listName: string, page: Page = DEFAULT_PAGE): Promise<TodoPage> {
+  return parseTodoPage(await runScript(todoListScript(listName, page)), `list ${listName}`);
 }
 
 /** The script behind getTodos, exported so tests can check how it is built. */
-export function todoListScript(listName: string): string {
+export function todoListScript(listName: string, page: Page = DEFAULT_PAGE): string {
   return `${AS_HELPERS}
 tell application "Things3"
-  set theList to list "${escapeAppleScript(listName)}"
-  set theTodos to to dos of theList
   set rows to {}
-  repeat with t in theTodos
-    set end of rows to my todoRow(t)
-  end repeat
-  set AppleScript's text item delimiters to "${ROW_SEP}"
-  return rows as string
+  set total to 0
+  ${pageLoop(`to dos of list "${escapeAppleScript(listName)}"`, page, false)}
+  ${PAGE_RESULT}
 end tell
 `;
 }
@@ -248,28 +317,29 @@ end tell
  */
 export async function getTodosForProject(
   identifier: { id: string } | { name: string },
-): Promise<TodoSummary[]> {
+  page: Page = DEFAULT_PAGE,
+): Promise<TodoPage> {
+  return parseTodoPage(await runScript(projectTodosScript(identifier, page)), describeRef("Project", identifier));
+}
+
+export function projectTodosScript(identifier: { id: string } | { name: string }, page: Page = DEFAULT_PAGE): string {
   const lookup = "id" in identifier
     ? `project id "${escapeAppleScript(identifier.id)}"`
     : `first project whose name is "${escapeAppleScript(identifier.name)}"`;
-  const script = `${AS_HELPERS}
+  return `${AS_HELPERS}
 tell application "Things3"
   try
     set p to ${lookup}
-  on error
-    return ""
+    get name of p
+  ${RAISE_UNLESS_MISSING}
+    return "${MISSING}"
   end try
-  set theTodos to to dos of p
   set rows to {}
-  repeat with t in theTodos
-    set end of rows to my todoRow(t)
-  end repeat
-  set AppleScript's text item delimiters to "${ROW_SEP}"
-  return rows as string
+  set total to 0
+  ${pageLoop("to dos of p", page, false)}
+  ${PAGE_RESULT}
 end tell
 `;
-  const raw = await runScript(script);
-  return parseTodoTsv(raw);
 }
 
 /**
@@ -283,11 +353,12 @@ end tell
  */
 export async function getTodosForArea(
   identifier: { id: string } | { name: string },
-): Promise<TodoSummary[]> {
-  return parseTodoTsv(await runScript(areaTodosScript(identifier)));
+  page: Page = DEFAULT_PAGE,
+): Promise<TodoPage> {
+  return parseTodoPage(await runScript(areaTodosScript(identifier, page)), describeRef("Area", identifier));
 }
 
-export function areaTodosScript(identifier: { id: string } | { name: string }): string {
+export function areaTodosScript(identifier: { id: string } | { name: string }, page: Page = DEFAULT_PAGE): string {
   const lookup = "id" in identifier
     ? `set theAreas to {area id "${escapeAppleScript(identifier.id)}"}
     get name of item 1 of theAreas`
@@ -296,43 +367,138 @@ export function areaTodosScript(identifier: { id: string } | { name: string }): 
 tell application "Things3"
   try
     ${lookup}
-  on error
-    return ""
+  ${RAISE_UNLESS_MISSING}
+    return "${MISSING}"
   end try
+  if (count of theAreas) is 0 then return "${MISSING}"
   set rows to {}
+  set total to 0
   repeat with a in theAreas
-    repeat with t in (to dos of a)
-      if class of t is not project then set end of rows to my todoRow(t)
-    end repeat
+    ${pageLoop("to dos of a", page, true)}
   end repeat
-  set AppleScript's text item delimiters to "${ROW_SEP}"
-  return rows as string
+  ${PAGE_RESULT}
 end tell
 `;
 }
 
 /** Returns the to-dos that carry a tag, from every list, without projects. */
-export async function getTodosForTag(name: string): Promise<TodoSummary[]> {
-  return parseTodoTsv(await runScript(tagTodosScript(name)));
+export async function getTodosForTag(name: string, page: Page = DEFAULT_PAGE): Promise<TodoPage> {
+  return parseTodoPage(await runScript(tagTodosScript(name, page)), describeRef("Tag", { name }));
 }
 
-export function tagTodosScript(name: string): string {
+export function tagTodosScript(name: string, page: Page = DEFAULT_PAGE): string {
   return `${AS_HELPERS}
 tell application "Things3"
   try
     set theTag to tag "${escapeAppleScript(name)}"
     get name of theTag
-  on error
-    return ""
+  ${RAISE_UNLESS_MISSING}
+    return "${MISSING}"
   end try
   set rows to {}
-  repeat with t in (to dos of theTag)
-    if class of t is not project then set end of rows to my todoRow(t)
+  set total to 0
+  ${pageLoop("to dos of theTag", page, true)}
+  ${PAGE_RESULT}
+end tell
+`;
+}
+
+function describeRef(kind: string, identifier: { id: string } | { name: string }): string {
+  return "id" in identifier ? `${kind} not found: id ${identifier.id}` : `${kind} not found: name "${identifier.name}"`;
+}
+
+export function parseTodoPage(raw: string, notFound: string): TodoPage {
+  const text = raw.trim();
+  if (text === MISSING) throw new Error(notFound);
+  const cut = text.indexOf(ROW_SEP);
+  const total = parseInt(cut < 0 ? text : text.slice(0, cut), 10) || 0;
+  return { total, items: cut < 0 ? [] : parseTodoTsv(text.slice(cut + ROW_SEP.length)) };
+}
+
+// ----------------------- write checks --------------------------------------
+
+export type WritableKind = "to do" | "project";
+
+export interface ItemRef {
+  id: string;
+  /** null when no to-do or project has this id. */
+  kind: WritableKind | null;
+  name: string;
+}
+
+export function itemRefsScript(ids: string[]): string {
+  const idList = ids.map((id) => `"${escapeAppleScript(id)}"`).join(", ");
+  return `${AS_HELPERS}
+tell application "Things3"
+  set rows to {}
+  repeat with idRef in {${idList}}
+    set theId to idRef as string
+    try
+      set x to to do id theId
+      set theKind to "to do"
+      if class of x is project then set theKind to "project"
+      set end of rows to theId & "${TSV_SEP}" & theKind & "${TSV_SEP}" & my clean(name of x)
+    ${RAISE_UNLESS_MISSING}
+      set end of rows to theId & "${TSV_SEP}missing${TSV_SEP}"
+    end try
   end repeat
   set AppleScript's text item delimiters to "${ROW_SEP}"
   return rows as string
 end tell
 `;
+}
+
+/** What each id is, in the order given. */
+export async function getItemRefs(ids: string[]): Promise<ItemRef[]> {
+  const raw = (await runScript(itemRefsScript(ids))).replace(/[\r\n]+$/, "");
+  if (!raw) return [];
+  return raw.split(ROW_SEP).map((row) => {
+    const [id, kind, name] = row.split(TSV_SEP);
+    return { id: id ?? "", kind: kind === "to do" || kind === "project" ? kind : null, name: name ?? "" };
+  });
+}
+
+/**
+ * An item's name exactly as Things stores it. Rows clean tabs out of names,
+ * so a title search needs this instead; the name is the whole output.
+ */
+export function itemNameScript(kind: WritableKind, id: string): string {
+  return `tell application "Things3"
+  return name of ${kind} id "${escapeAppleScript(id)}"
+end tell
+`;
+}
+
+export async function getItemName(kind: WritableKind, id: string): Promise<string> {
+  return (await runScript(itemNameScript(kind, id))).replace(/\n$/, "");
+}
+
+export function idsByTitleScript(kind: WritableKind, titles: string[]): string {
+  const titleList = titles.map((t) => `"${escapeAppleScript(t)}"`).join(", ");
+  const collect = kind === "to do"
+    ? `if class of x is not project then set end of ids to id of x as string`
+    : `set end of ids to id of x as string`;
+  return `tell application "Things3"
+  set rows to {}
+  repeat with titleRef in {${titleList}}
+    set theTitle to titleRef as string
+    set ids to {}
+    repeat with x in (every ${kind} whose name is theTitle)
+      ${collect}
+    end repeat
+    set AppleScript's text item delimiters to "${TSV_SEP}"
+    set end of rows to "ids${TSV_SEP}" & (ids as string)
+  end repeat
+  set AppleScript's text item delimiters to "${ROW_SEP}"
+  return rows as string
+end tell
+`;
+}
+
+/** For each title, the ids of every item of that kind with exactly it. */
+export async function getIdsByTitle(kind: WritableKind, titles: string[]): Promise<string[][]> {
+  const rows = (await runScript(idsByTitleScript(kind, titles))).replace(/[\r\n]+$/, "").split(ROW_SEP);
+  return titles.map((_, i) => (rows[i] ?? "").split(TSV_SEP).slice(1).filter(Boolean));
 }
 
 export interface TodoDetail extends TodoSummary {
@@ -360,15 +526,15 @@ tell application "Things3"
   if k is project then return ""
   set theTags to ""
   try
-    set theTags to my safeStr(tag names of t)
+    set theTags to my clean(tag names of t)
   end try
   set theArea to ""
   try
-    set theArea to name of area of t
+    set theArea to my clean(name of area of t)
   end try
   set theProject to ""
   try
-    set theProject to name of project of t
+    set theProject to my clean(name of project of t)
   end try
   set doneAt to ""
   try
@@ -379,7 +545,7 @@ tell application "Things3"
     set canceledAt to my isoDateTime(cancellation date of t)
   end try
   set meta to (id of t as string) & "${TSV_SEP}" & ¬
-    my safeStr(name of t) & "${TSV_SEP}" & ¬
+    my clean(name of t) & "${TSV_SEP}" & ¬
     ((status of t) as string) & "${TSV_SEP}" & ¬
     theTags & "${TSV_SEP}" & ¬
     theArea & "${TSV_SEP}" & ¬
@@ -429,7 +595,7 @@ export function parseTodoDetail(raw: string): TodoDetail | null {
  * Things' AppleScript reference documents no `whose` clauses, only iterating a
  * list's `to dos`, so the script walks each list and skips a to-do whose
  * deadline is unset or unreadable. `current date` runs outside the Things
- * block. Upcoming holds scheduled to-dos that Anytime leaves out; a to-do in
+ * block. Upcoming and Someday hold to-dos that Anytime leaves out; a to-do in
  * more than one list is listed once.
  */
 export function deadlineWindowScript(daysAhead: number): string {
@@ -438,7 +604,7 @@ set cutoff to (current date) + ${Math.floor(daysAhead)} * days
 set seen to {}
 set rows to {}
 tell application "Things3"
-  repeat with listRef in {"Inbox", "Anytime", "Upcoming"}
+  repeat with listRef in {"Inbox", "Anytime", "Upcoming", "Someday"}
     repeat with t in to dos of list (listRef as string)
       set d to missing value
       try
@@ -475,28 +641,40 @@ export async function getTodosByDeadlineWindow(daysAhead: number): Promise<TodoS
   return todos.sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999"));
 }
 
+/** The lists find_todos reads: every list an open to-do can be in. */
+export const OPEN_LISTS = ["Inbox", "Today", "Upcoming", "Anytime", "Someday"] as const;
+
 /**
- * Substring search against to-do name + notes. Reads the "Anytime" list and
- * filters client-side. Capped at `max` matches.
+ * Case-insensitive substring search over the name and notes of every open
+ * to-do (AppleScript's `contains` ignores case). Matching happens in the
+ * script, so only the matches are serialized. Stops at `max`.
  */
 export async function searchTodos(query: string, max: number = 50): Promise<TodoSummary[]> {
-  const script = `${AS_HELPERS}
+  return parseTodoTsv(await runScript(searchTodosScript(query, max)));
+}
+
+export function searchTodosScript(query: string, max: number): string {
+  return `${AS_HELPERS}
 tell application "Things3"
-  set theTodos to to dos of list "Anytime"
+  set q to "${escapeAppleScript(query)}"
+  set seen to {}
   set rows to {}
-  repeat with t in theTodos
-    set end of rows to my todoRow(t)
+  repeat with listRef in {${OPEN_LISTS.map((l) => `"${l}"`).join(", ")}}
+    repeat with t in to dos of list (listRef as string)
+      if (count of rows) is greater than or equal to ${Math.floor(max)} then exit repeat
+      if ((name of t) contains q) or ((notes of t) contains q) then
+        set tid to id of t as string
+        if seen does not contain tid then
+          set end of seen to tid
+          set end of rows to my todoRow(t)
+        end if
+      end if
+    end repeat
   end repeat
   set AppleScript's text item delimiters to "${ROW_SEP}"
   return rows as string
 end tell
 `;
-  const raw = await runScript(script);
-  const all = parseTodoTsv(raw);
-  const q = query.toLowerCase();
-  return all
-    .filter((t) => t.name.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q))
-    .slice(0, max);
 }
 
 // ----------------------- areas ---------------------------------------------
@@ -629,8 +807,8 @@ tell application "Things3"
     set theTags to my safeStr(tag names of p)
   end try
   set meta to (id of p as string) & "${TSV_SEP}" & ¬
-    (name of p as string) & "${TSV_SEP}" & ¬
-    theArea & "${TSV_SEP}" & ¬
+    my clean(name of p) & "${TSV_SEP}" & ¬
+    my clean(theArea) & "${TSV_SEP}" & ¬
     theStatus & "${TSV_SEP}" & ¬
     headingNames & "${TSV_SEP}" & ¬
     todoCount & "${TSV_SEP}" & ¬
