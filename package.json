@@ -11,7 +11,6 @@
   "bin": {
     "things-mcp": "./dist/index.js",
     "things-audit": "./dist/scripts/audit-view.js",
-    "things-relay": "./dist/relay/cli.js",
     "things-relay-token": "./dist/scripts/relay-token.js"
   },
   "scripts": {
@@ -21,19 +20,16 @@
     "audit": "node dist/scripts/audit-view.js",
     "test": "tsx --test src/test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist",
-    "relay": "node dist/relay/cli.js serve"
+    "clean": "rm -rf dist"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
     "better-sqlite3": "13.2.0",
-    "express": "5.3.0",
     "js-yaml": "4.3.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",
-    "@types/express": "5.0.6",
     "@types/js-yaml": "4.0.9",
     "@types/node": "22.19.19",
     "tsx": "4.23.16",

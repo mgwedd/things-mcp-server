@@ -7,9 +7,7 @@
 #
 # It installs the locked dependencies (npm ci), builds, and restarts the agent
 # so it runs the new dist/. It touches nothing else: not the relay, its VM or
-# any token. When the relay is mac-mcp-relay's gateway, that repo's
-# deploy/macos/update.sh runs this for you; don't run install-relay.sh again
-# there, except to roll back.
+# any token. mac-mcp-relay's deploy/macos/update.sh runs this for you.
 #
 # NPM, LAUNCHCTL and LAUNCHD_WAIT_SECS exist so the tests can use stand-ins.
 

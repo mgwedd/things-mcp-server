@@ -23,6 +23,4 @@ Things answers only while you're logged in and the Mac is awake.
 
 Remote clients are read-only: only the read tools are listed, and changes go through eido proposals. The `remote:` section of the policy loosens this per tool (see [Remote access in the README](../README.md#remote-access-optional), D-022).
 
-## The relay in this repo
-
-`src/relay/`, `deploy/things-relay.service` and `deploy/macos/install-relay.sh` are the relay mac-mcp-relay was split out of (D-015, D-016). Don't install it for new setups. It stays as the way back described in mac-mcp-relay's `docs/moving-over.md`: after removing the gateway, `deploy/macos/install-relay.sh` starts the old Things relay again, and `deploy/macos/uninstall-relay.sh` removes it.
+Still running the relay that used to live in this repo? mac-mcp-relay's `docs/moving-over.md` moves it over or removes it.

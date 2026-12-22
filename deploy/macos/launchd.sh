@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Loading a LaunchAgent so that running the installer again works.
-# Sourced by install-relay.sh; it defines functions and changes nothing.
+# Sourced by update-agent.sh; it defines functions and changes nothing.
 #
 # launchctl bootout returns before launchd has finished removing the
 # service. A bootstrap straight after it then fails with

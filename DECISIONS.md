@@ -6,6 +6,26 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-023 — This repo is an agent behind mac-mcp-relay, not a relay
+
+**Context.** The relay written here (D-015, D-016, D-018) moved to [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), which became a gateway in front of several agents (its D-019 and D-020). The copy left in this repo was kept for rollback only.
+
+**Decision** (the owner's).
+
+- Remove the relay: `src/relay/`, its deploy files, container image, installer, watchdog and tests, and the `express` dependency.
+- Keep the agent: `relay-transport.ts`, `things-relay-token`, `THINGS_MCP_RELAY_URL`, the `com.thingsmcp.relay` LaunchAgent, `update-agent.sh` and the Keychain item `relay-agent-token`. Their names do not change, so an installed agent keeps working.
+- Relay behaviour, security and installation are decided in mac-mcp-relay. Rolling back to a Things-only relay is done from that repo.
+- Supersedes D-015, D-016 and D-018 as far as they describe the relay. The agent's side of D-015 (dial out, long-poll, Keychain token) stands.
+
+**Alternatives.** Keeping the old relay for rollback: two copies of an internet-facing server, one of them unmaintained.
+
+**Consequences.**
+
+- Pro: one relay to patch and review, and no public server code in the repo that holds the Things code.
+- Con: the old installer is only in git history; mac-mcp-relay's `docs/moving-over.md` covers removing an old install.
+
+---
+
 ## D-022 — Remote clients are read-only
 
 **Context.** Claude Duet and claude.ai reach Things through the relay, with the same policy as the local clients on the Mac: captures and reorganizing ran there with nobody watching. eido now has proposals, where a remote assistant suggests a change and the owner approves it.
@@ -84,6 +104,8 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ## D-018 — The relay's VM is supervised by a watchdog, and its build compiles the relay alone
 
+**Superseded** by D-023: the relay now lives in mac-mcp-relay.
+
 **Context.** The relay's Colima VM stopped about 40 minutes after install and nothing started it again. The LaunchAgent ran `colima start` in the foreground with KeepAlive on failure, but the installer had already started the VM, so the agent's start returned at once with success and launchd never ran it again. Separately, the image build compiled the whole project, which peaks near 260 MiB in tsc, inside a 512 MiB VM that also runs Docker.
 
 **Decision.**
@@ -97,6 +119,8 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 **Consequences.** A stopped VM is back within about a minute, with a log line saying why it stopped. The watchdog does not restart the VM on purpose stops by the uninstaller, which boots it out first.
 
 ## D-016 — Mac-only remote access: the relay in a hardened container on the Mac, behind Tailscale Funnel
+
+**Superseded** by D-023: the relay now lives in mac-mcp-relay.
 
 **Context.** The owner wants Claude to reach Things with only the Mac, no Linux host, and wants it to need little upkeep: minimal overhead, one install step, always on. D-015 put the relay on Linux and rejected Funnel on the Mac because it would put an internet listener and the OAuth code on the machine that holds the Things token, the audit key and an unlocked user session. That rejection was about running all of it in one process as the owner. It does not rule out running the same relay on the Mac with a real boundary around it.
 
@@ -145,6 +169,8 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 ---
 
 ## D-015 — Remote access through a Linux relay the Mac dials out to
+
+**Superseded** by D-023 for the relay, which now lives in mac-mcp-relay; the Mac dialling out still holds.
 
 **Context.** The owner wants Claude (claude.ai, the phone app, Claude Duet) to reach Things as a custom connector. A custom connector needs a public HTTPS URL and an OAuth sign-in Claude accepts (dynamic client registration, PKCE, refresh). Things itself can only be driven from a Mac (D-008, D-014), and the owner wants the internet-facing part on Linux with the Mac opening no inbound port. Task #17 planned "HTTP transport + bearer auth" on the Mac behind Tailscale; that alone can't serve Claude's connector, which lives outside the tailnet and only speaks OAuth.
 

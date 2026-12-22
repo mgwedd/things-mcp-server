@@ -6,7 +6,7 @@ Quick-start for AI coding agents (Claude Code, Cursor, Continue, etc.) on this r
 
 ## Repository in one sentence
 
-A local macOS MCP server that exposes Things 3 as agent tools, for a security-focused single user running a personal AI assistant.
+A local macOS MCP server that exposes Things 3 as agent tools, for a security-focused single user running a personal AI assistant. For remote clients it is one agent behind the [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) gateway; no relay code lives here.
 
 ## Before you change anything
 
