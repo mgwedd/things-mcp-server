@@ -125,6 +125,8 @@ Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Ma
 | OAuth access tokens | Relay memory, as SHA-256; 1 hour | Claude's connector |
 | OAuth refresh tokens, registered clients | Relay state file (0600), tokens as SHA-256; 30 days, rotated | Claude's connector |
 
+**What the Mac enforces for remote clients (D-022).** Everything that arrives over the relay is read-only by default. Only the read tools are listed, and any other call (writes, deletes, and `show` and `search`, which open windows) is refused in `things-mcp` before arguments are parsed or anything runs; the refusal is audited. The check is in the Mac process and depends on the transport, not on anything the relay or client sends. Remote changes to Things go through eido proposals, which the owner approves. Only the owner can loosen this, per tool, under `remote:` in `policy.yaml`. Reads still send your Things content, including notes, to the remote client. Local stdio clients keep the normal policy.
+
 **What the relay enforces.**
 - Dynamic client registration only for allowlisted redirect URIs. The default is Claude's two callbacks.
 - PKCE (S256), single-use 60-second codes, `iss` in the redirect, and tokens bound to `https://<relay>/mcp` (RFC 8707).
@@ -135,7 +137,7 @@ Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Ma
 - No message content is logged. Only events and status codes are logged.
 
 **What it does not protect against.**
-- *A compromised relay host.* It sees tool arguments and results in memory, and while the Mac is connected it can call any tool the Mac's policy allows. It cannot read the Things token, the audit key or anything else in the Keychain. Mitigations: keep reorganize tools on `dry_run` or `deny` in `policy.yaml` if you want remote access to be capture-and-read only, keep the relay patched, and rotate the agent token (`things-relay-token`) if you suspect it.
+- *A compromised relay host.* It sees tool arguments and results in memory, and while the Mac is connected it can call any tool the Mac's remote policy allows: by default the read tools only, so it can read your Things data but not change it. It cannot read the Things token, the audit key or anything else in the Keychain. Mitigations: leave the `remote:` section at read-only, keep the relay patched, and rotate the agent token (`things-relay-token`) if you suspect it.
 - *A stolen passphrase plus a Claude account.* Whoever has both can connect. Use a long, unique passphrase.
 - *Consent lockout as a nuisance.* The lockout is global, so someone who registers a client and guesses wrong five times can block consent for 15 minutes. This blocks new sign-ins only; existing connections keep working.
 - *The relay's TLS edge.* Caddy and the ACME CA are trusted.

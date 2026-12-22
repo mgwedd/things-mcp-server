@@ -45,7 +45,7 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `src/audit.ts` | SQLite-backed append-only log with field-level AES-256-GCM on sensitive columns |
 | `src/crypto.ts` | AES-256-GCM helpers used by audit |
 | `src/redact.ts` | Pre-encryption redaction (titles/notes → sha256+len before they reach the log) |
-| `src/policy.ts` | Policy loader (YAML), per-tool decisions (`allow`, `dry-run`, `deny`, `confirm`) + rate limits |
+| `src/policy.ts` | Policy loader (YAML), per-tool decisions (`allow`, `dry-run`, `deny`, `confirm`) + rate limits, and the read-only `remote:` section for relay calls (D-022) |
 | `src/snapshot.ts` | In-memory TTL cache (60s) over Areas/Tags/Projects for hot reads |
 | `src/types.ts` | Zod schemas for all tool inputs |
 | `src/scripts/audit-view.ts` | `things-audit` CLI — decrypted log viewer |

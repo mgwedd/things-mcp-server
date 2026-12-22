@@ -16,6 +16,10 @@
 #
 # Rate limits use sliding window. Format: "<count>/<unit>" where unit is
 # second / minute / hour / day. Omitted = no rate limit.
+#
+# `remote` (at the end) applies to clients that come through the relay
+# (Claude Duet, claude.ai), on top of everything above. Local stdio clients
+# ignore it.
 
 default:
   decision: allow
@@ -120,3 +124,39 @@ tools:
     decision: allow
   search:
     decision: allow
+
+# ---- remote clients (over the relay): read-only (D-022) ----
+# Their Things changes go through eido proposals, which the owner approves.
+# A tool that is denied here is not listed to them and a call is refused.
+#
+# To let remote clients use one more tool, name it under `remote.tools` in your
+# override; that entry then decides for remote calls, whatever the policy above
+# says about the tool:
+#
+#   remote:
+#     tools:
+#       add_todo:
+#         decision: allow
+#
+# For tools you have not named there, the stricter of this section and the
+# policy above applies. An entry without rate_limit keeps the limit above.
+remote:
+  default:
+    decision: deny
+  tools:
+    list_todos:
+      decision: allow
+    find_todos:
+      decision: allow
+    get_project:
+      decision: allow
+    get_todo:
+      decision: allow
+    list_by_deadline_window:
+      decision: allow
+    list_areas:
+      decision: allow
+    list_tags:
+      decision: allow
+    snapshot:
+      decision: allow

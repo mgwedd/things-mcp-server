@@ -6,6 +6,32 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-022 — Remote clients are read-only
+
+**Context.** Claude Duet and claude.ai reach Things through the relay, with the same policy as the local clients on the Mac: captures and reorganizing ran there with nobody watching. eido now has proposals, where a remote assistant suggests a change and the owner approves it.
+
+**Decision** (the owner's).
+
+- Over the relay, only read-tier tools are allowed by default. Everything else is denied, including `show` and `search`, which open windows on the Mac. Remote changes to Things go through eido proposals.
+- Local stdio clients (Claude Desktop, Claude Code on the Mac) keep the normal policy.
+- The policy file gains a `remote:` section, the same shape as the top level (`default`, `tools`), applied to relay calls only. A tool the owner names in their own `remote.tools` takes that entry's decision. Any other tool takes the stricter of `remote:` and the normal policy, so the shipped read allows do not undo an owner's deny, and a looser `remote.default` does not turn off a `confirm`. A remote entry without a rate limit keeps the normal one.
+- Denied tools are left out of the remote `tools/list`, and a call to one is refused before anything runs, with an audit row and a message naming eido proposals.
+- A call is remote when it arrives on `RelayClientTransport`. Nothing the client sends changes that.
+- The policy for destructive tools in the relay itself is not decided here; it is left to mac-mcp-relay issue #12.
+
+**Alternatives.**
+
+- *The owner override alone.* A `deny` there also stops the local clients.
+- *`confirm` for remote writes.* A dialog on the Mac does not reach an owner who is away, and eido proposals already carry the approval.
+
+**Consequences.**
+
+- Pro: a compromised relay, connector or remote agent cannot change Things or move the screen by default.
+- Con: remote capture stops working unless the owner allows it per tool.
+- Con: remote reads still expose Things content, as before.
+
+---
+
 ## D-017 — Every Things operation gets a tool; destructive ones ask the owner on the Mac
 
 **Context.** The server exposed 18 tools and left out what Things can do only through AppleScript: deleting to-dos, projects, areas and tags, emptying the Trash, creating and changing areas and tags, and logging completed items. The owner wants every operation available as a tool, with policy deciding what runs, rather than missing tools. The concrete need was 23 duplicate test areas that no tool could remove. D-005 rejected an in-server prompt because the chat client already asks before each tool call. That holds for a local client, but a remote client reaches the server through the relay (D-015, D-016), and a client's approval setting can be "always allow". A delete that cannot be undone needs a check the owner controls and the agent cannot answer.
