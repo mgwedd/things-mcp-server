@@ -25,7 +25,7 @@ export const SERVER_INSTRUCTIONS =
   "Read before writing: look up the item and its id first. " +
   "If a write ends in an error that says the outcome is unknown, or times out, never retry it " +
   "without reading Things first; it may already have happened. " +
-  "Deletes need the owner present at the Mac to approve them.";
+  "A tool whose description says it asks the owner on the Mac is refused when nobody is there to answer.";
 
 /**
  * The server for a transport. Whatever arrives over the relay is a remote
