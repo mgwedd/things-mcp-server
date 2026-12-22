@@ -312,11 +312,11 @@ Each tier has different policy defaults, different rate-limit settings, and diff
 
 ---
 
-## D-006 — Zod for input validation, zod-to-json-schema for MCP advertisement
+## D-006 — Zod for input validation and MCP advertisement
 
 **Context.** MCP's `inputSchema` field expects JSON Schema. Want to express schemas once in TypeScript and have them validated at runtime + advertised over MCP.
 
-**Decision.** Zod schemas in `src/types.ts`. `zod-to-json-schema` converts them at server startup for the `tools/list` response.
+**Decision.** Zod schemas in `src/types.ts`. Zod's `z.toJSONSchema` (draft-7, input side) converts them for the `tools/list` response.
 
 **Alternatives.**
 
@@ -326,7 +326,7 @@ Each tier has different policy defaults, different rate-limit settings, and diff
 **Consequences.**
 
 - Pro: One source of truth. TypeScript types derive from Zod schemas via `z.infer`.
-- Pro: When MCP spec `2026-07-28` lifts to JSON Schema 2020-12, our schemas should validate as-is (composition, refs, conditionals all supported by zod-to-json-schema).
+- Pro: When MCP spec `2026-07-28` lifts to JSON Schema 2020-12, our schemas should validate as-is (composition, refs and conditionals are all supported by `z.toJSONSchema`).
 - Con: Bundle size slightly larger than hand-written.
 
 ---

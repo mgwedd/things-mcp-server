@@ -124,7 +124,7 @@ These are not preferences — they're load-bearing for the threat model.
 
 - TypeScript, Node 22 (`.nvmrc`), strict mode + `noUncheckedIndexedAccess`
 - ES modules, `NodeNext` resolution
-- Zod for input validation, zod-to-json-schema for MCP advertisement
+- Zod for input validation, Zod's `z.toJSONSchema` for MCP advertisement
 - `node:test` via `tsx --test` for unit tests
 - No native deps beyond `better-sqlite3` (with prebuilts for Node 22 on macOS arm64/x64). **Do not add `better-sqlite3-multiple-ciphers` or other SQLCipher wrappers** — we tried, the prebuilds lag and node-gyp build-from-source is fragile. Field-level AES-256-GCM is the working answer.
 - Apple-only, except `src/relay/`. AppleScript, macOS Keychain, `osascript`. The relay (D-015, D-016) runs on Linux or in a container on the Mac, and must stay free of Things, Keychain and audit imports.
