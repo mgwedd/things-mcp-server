@@ -5,8 +5,7 @@
  * and writes the audit row regardless of outcome.
  */
 
-import { ZodTypeAny } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
+import { z, type ZodType } from "zod";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { isNotPermitted } from "../applescript.js";
 import { logCall, type AuditRecord } from "../audit.js";
@@ -78,7 +77,7 @@ export type Tier = "capture" | "reorganize" | "read" | "navigate" | "destructive
 export interface ToolDef {
   name: string;
   description: string;
-  inputSchema: ZodTypeAny;
+  inputSchema: ZodType;
   /**
    * Whether this tool requires the Things auth-token (reorganize and
    * destructive tools). Used to drive sensitivity hints in the MCP
@@ -631,7 +630,7 @@ export function toolAdvertisement(t: ToolDef, decision: Decision): Tool {
   return {
     name: t.name,
     description: t.description + notes.map((n) => ` [${n}]`).join(""),
-    inputSchema: zodToJsonSchema(t.inputSchema, { $refStrategy: "none" }) as Tool["inputSchema"],
+    inputSchema: z.toJSONSchema(t.inputSchema, { target: "draft-7", io: "input" }) as Tool["inputSchema"],
     annotations: {
       readOnlyHint: readOnly,
       destructiveHint: t.tier === "destructive" || OVERWRITES.has(t.name),
