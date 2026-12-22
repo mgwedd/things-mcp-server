@@ -138,7 +138,7 @@ export function parseDeleteResult(raw: string): DeleteResult {
 }
 
 export async function deleteItems(kind: ItemKind, ids: string[]): Promise<DeleteResult> {
-  return parseDeleteResult(await runScript(deleteItemsScript(kind, ids)));
+  return parseDeleteResult(await runScript(deleteItemsScript(kind, ids), { write: true }));
 }
 
 /** Tags have unique names in Things, so a tag is found by name. */
@@ -157,7 +157,7 @@ end tell
 }
 
 export async function deleteTag(name: string): Promise<boolean> {
-  return (await runScript(deleteTagScript(name))).trim() === "deleted";
+  return (await runScript(deleteTagScript(name), { write: true })).trim() === "deleted";
 }
 
 export function tagInfoScript(name: string): string {
@@ -191,7 +191,7 @@ end tell
 }
 
 export async function emptyTrash(): Promise<void> {
-  await runScript(emptyTrashScript());
+  await runScript(emptyTrashScript(), { write: true });
 }
 
 export function trashCountScript(): string {
@@ -219,7 +219,7 @@ end tell
 }
 
 export async function createArea(name: string, tags?: string[]): Promise<string> {
-  return (await runScript(createAreaScript(name, tags))).trim();
+  return (await runScript(createAreaScript(name, tags), { write: true })).trim();
 }
 
 export interface AreaChanges {
@@ -247,7 +247,7 @@ end tell
 }
 
 export async function updateArea(id: string, changes: AreaChanges): Promise<boolean> {
-  return (await runScript(updateAreaScript(id, changes))).trim() === "updated";
+  return (await runScript(updateAreaScript(id, changes), { write: true })).trim() === "updated";
 }
 
 // ------------------------------- tags --------------------------------------
@@ -272,7 +272,7 @@ end tell
 }
 
 export async function createTag(name: string, parent?: string): Promise<"created" | "no-parent"> {
-  const out = (await runScript(createTagScript(name, parent))).trim();
+  const out = (await runScript(createTagScript(name, parent), { write: true })).trim();
   if (out === "created" || out === "no-parent") return out;
   throw new Error(`unexpected answer from Things: ${out.slice(0, 80)}`);
 }
@@ -311,7 +311,7 @@ end tell
 }
 
 export async function updateTag(name: string, changes: TagChanges): Promise<"updated" | "missing" | "no-parent"> {
-  const out = (await runScript(updateTagScript(name, changes))).trim();
+  const out = (await runScript(updateTagScript(name, changes), { write: true })).trim();
   if (out === "updated" || out === "missing" || out === "no-parent") return out;
   throw new Error(`unexpected answer from Things: ${out.slice(0, 80)}`);
 }
@@ -327,5 +327,5 @@ end tell
 }
 
 export async function logCompleted(): Promise<void> {
-  await runScript(logCompletedScript());
+  await runScript(logCompletedScript(), { write: true });
 }

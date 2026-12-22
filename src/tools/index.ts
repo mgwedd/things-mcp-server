@@ -10,6 +10,8 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { logCall, type AuditRecord } from "../audit.js";
 import { dialogConfirmer, type Confirmer } from "../confirm.js";
+import { Call, DeadlineError } from "../deadline.js";
+import { clearSnapshotCache } from "../snapshot.js";
 import { checkAndRecordRateLimit, getToolPolicy, type Decision, type ToolPolicy } from "../policy.js";
 import {
   AddProjectInput,
@@ -104,7 +106,7 @@ export const TOOLS: ToolDef[] = [
     tier: "capture",
     description:
       "Create a new to-do in Things. If `list` is omitted and `when` is omitted, goes to Inbox. " +
-      "Use `titles` to create multiple at once.",
+      "Use `titles` to create multiple at once. Returns the new ids.",
     inputSchema: AddTodoInput,
     requiresToken: false,
     handler: (a, d) => addTodo(a, d),
@@ -112,7 +114,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "add_project",
     tier: "capture",
-    description: "Create a new project in Things, optionally inside an Area, with initial to-dos.",
+    description: "Create a new project in Things, optionally inside an Area, with initial to-dos. Returns its id.",
     inputSchema: AddProjectInput,
     requiresToken: false,
     handler: (a, d) => addProject(a, d),
@@ -166,8 +168,8 @@ export const TOOLS: ToolDef[] = [
     name: "bulk_reorganize",
     tier: "reorganize",
     description:
-      "Bulk-update items using the Things JSON spec. Auth-token is injected automatically. " +
-      "Each item should include `operation: 'update'` and an `id`.",
+      "Bulk-update up to 50 to-dos and projects using the Things JSON spec. Auth-token is injected " +
+      "automatically. Each item is {type, operation: 'update', id, attributes}; unknown fields are refused.",
     inputSchema: BulkReorganizeInput,
     requiresToken: true,
     handler: (a, d) => bulkReorganize(a, d),
@@ -182,7 +184,8 @@ export const TOOLS: ToolDef[] = [
       "'inbox', 'today' (includes This Evening), 'anytime', 'upcoming', 'someday', 'logbook', " +
       "'trash', 'area' (id or name), 'tag' (name), 'project' (id or name). " +
       "Each to-do includes its activation datetime — when a reminder time is set, the activationDate field " +
-      "is yyyy-mm-ddTHH:MM; otherwise date-only.",
+      "is yyyy-mm-ddTHH:MM; otherwise date-only. Returns a page: `limit` (default 100) and `offset`; " +
+      "when `nextOffset` is in the result there is more.",
     inputSchema: ListTodosInput,
     requiresToken: false,
     handler: (a) => listTodos(a),
@@ -190,7 +193,9 @@ export const TOOLS: ToolDef[] = [
   {
     name: "find_todos",
     tier: "read",
-    description: "Substring search across to-do names and notes (Anytime list). Returns up to `max` (default 50).",
+    description:
+      "Substring search across the names and notes of open to-dos in every list (Inbox, Today, Upcoming, " +
+      "Anytime, Someday). Returns up to `max` (default 50).",
     inputSchema: FindTodosInput,
     requiresToken: false,
     handler: (a) => findTodos(a),
@@ -211,7 +216,8 @@ export const TOOLS: ToolDef[] = [
     tier: "read",
     description:
       "Return to-dos whose deadline is on or before (today + daysAhead). Sorted by deadline ascending. " +
-      "Use for 'what's due in the next N days?' workflows. Default window: 7 days.",
+      "Use for 'what's due in the next N days?' workflows. Looks in Inbox, Anytime, Upcoming and Someday. " +
+      "Default window: 7 days.",
     inputSchema: ListByDeadlineInput,
     requiresToken: false,
     handler: (a) => listByDeadline(a),
@@ -425,6 +431,8 @@ export interface ToolCallResult {
 export interface RunDeps {
   log: (record: AuditRecord) => void;
   confirm: Confirmer;
+  /** Time budget for the whole call; tests shorten it. */
+  budgetMs?: number;
 }
 
 const DEFAULT_DEPS: RunDeps = { log: logCall, confirm: dialogConfirmer };
@@ -443,7 +451,7 @@ export async function executeTool(name: string, rawArgs: unknown): Promise<ToolC
 
 /**
  * The policy and audit steps, in order: deny, validate, rate limit, owner
- * confirmation, run. Every path writes exactly one audit row. Exported with
+ * confirmation, run. The last two share the call's time budget. Every path writes exactly one audit row. Exported with
  * its dependencies passed in, so the tests can drive it without Keychain,
  * the audit database or a dialog.
  */
@@ -501,15 +509,26 @@ export async function runWithPolicy(
     };
   }
 
+  // Everything from here on shares one time budget (D-021).
+  const call = new Call(deps.budgetMs);
+  const writes = tool.tier !== "read" && tool.tier !== "navigate";
+
   // Owner confirmation on the Mac. The summary is shown, never logged.
   if (policy.decision === "confirm") {
-    let summary: string;
+    let approved = false;
     try {
-      summary = tool.describe ? await tool.describe(parsed.data) : genericSummary(parsed.data);
+      approved = await call.run(async () => {
+        let summary: string;
+        try {
+          summary = tool.describe ? await tool.describe(parsed.data) : genericSummary(parsed.data);
+        } catch {
+          summary = genericSummary(parsed.data);
+        }
+        return deps.confirm({ tool: name, summary });
+      });
     } catch {
-      summary = genericSummary(parsed.data);
+      // Out of time, or the dialog failed: not approved.
     }
-    const approved = await deps.confirm({ tool: name, summary });
     if (!approved) {
       deps.log({
         tool: name,
@@ -532,7 +551,7 @@ export async function runWithPolicy(
   const dryRun = policy.decision === "dry-run";
 
   try {
-    const data = await tool.handler(parsed.data, dryRun);
+    const data = await call.run(() => tool.handler(parsed.data, dryRun));
     deps.log({
       tool: name,
       args: parsed.data,
@@ -542,7 +561,14 @@ export async function runWithPolicy(
     });
     return { ok: true, data, policyDecision: policy.decision };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    let msg = err instanceof Error ? err.message : String(err);
+    if (writes && call.writeStarted) {
+      msg =
+        `Outcome unknown: ${msg}. The change may or may not have been made. ` +
+        "Read or search Things before retrying.";
+    } else if (writes && err instanceof DeadlineError) {
+      msg = `${msg}; nothing was changed`;
+    }
     deps.log({
       tool: name,
       args: parsed.data,
@@ -552,6 +578,8 @@ export async function runWithPolicy(
       policyDecision: policy.decision,
     });
     return { ok: false, error: msg, policyDecision: policy.decision };
+  } finally {
+    if (writes && call.writeStarted) clearSnapshotCache();
   }
 }
 
@@ -560,6 +588,22 @@ export function genericSummary(args: unknown): string {
   const text = JSON.stringify(args ?? {});
   return `Arguments: ${text.length > 400 ? `${text.slice(0, 400)}...` : text}`;
 }
+
+/** Tools outside the destructive tier that replace or end existing data. */
+const OVERWRITES = new Set([
+  "update_todo", "update_project", "update_area", "update_tag", "bulk_reorganize",
+  "complete_project", "cancel_todo", "cancel_project",
+]);
+
+/**
+ * Writes where the same call twice leaves Things as once does. update_todo and
+ * update_project are not: they can append notes or duplicate. Deletes are left
+ * out because a second delete of a trashed item has not been tried.
+ */
+const IDEMPOTENT = new Set([
+  "complete_todo", "complete_project", "cancel_todo", "cancel_project", "reschedule",
+  "update_area", "update_tag", "log_completed", "show", "search",
+]);
 
 /**
  * How a tool is advertised to MCP clients. The description says what the
@@ -573,15 +617,16 @@ export function toolAdvertisement(t: ToolDef, decision: Decision): Tool {
   if (decision === "confirm") notes.push("Asks the owner on the Mac before it runs; may be refused.");
   if (decision === "deny") notes.push("Turned off by policy.");
   if (decision === "dry-run") notes.push("Policy runs it as a dry run: nothing is changed.");
-  const readOnly = t.tier === "read" || t.tier === "navigate";
+  // show and search change nothing stored, but they move the owner's screen.
+  const readOnly = t.tier === "read";
   return {
     name: t.name,
     description: t.description + notes.map((n) => ` [${n}]`).join(""),
     inputSchema: zodToJsonSchema(t.inputSchema, { $refStrategy: "none" }) as Tool["inputSchema"],
     annotations: {
       readOnlyHint: readOnly,
-      destructiveHint: t.tier === "destructive",
-      idempotentHint: readOnly,
+      destructiveHint: t.tier === "destructive" || OVERWRITES.has(t.name),
+      idempotentHint: readOnly || IDEMPOTENT.has(t.name),
       openWorldHint: false,
     },
   };

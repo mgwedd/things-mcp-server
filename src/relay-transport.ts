@@ -7,11 +7,19 @@
  * policy, the Things token and the audit log are exactly the ones the stdio
  * transport uses.
  *
+ * A rejected token (401) will not fix itself, so it is logged and retried
+ * only every few minutes.
+ *
  * Nothing here logs message contents; only status codes and timings.
  */
 
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { JSONRPCMessageSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+
+import { logLine } from "./log.js";
+
+/** The largest body the relay accepts on /agent/deliver. */
+export const MAX_DELIVER_BYTES = 4 * 1024 * 1024;
 
 export interface RelayClientOptions {
   /** Base URL of the relay's agent listener, e.g. http://100.101.102.103:8788 */
@@ -20,6 +28,8 @@ export interface RelayClientOptions {
   token: string;
   pollWaitSec?: number;
   maxBackoffMs?: number;
+  /** Wait after the relay rejects the token. */
+  unauthorizedRetryMs?: number;
   fetchImpl?: typeof fetch;
   log?: (line: string) => void;
 }
@@ -89,6 +99,7 @@ export class RelayClientTransport implements Transport {
   private readonly token: string;
   private readonly pollWaitSec: number;
   private readonly maxBackoffMs: number;
+  private readonly unauthorizedRetryMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly log: (line: string) => void;
   private readonly abort = new AbortController();
@@ -99,9 +110,10 @@ export class RelayClientTransport implements Transport {
     this.baseUrl = opts.baseUrl;
     this.token = opts.token;
     this.pollWaitSec = opts.pollWaitSec ?? 25;
-    this.maxBackoffMs = opts.maxBackoffMs ?? 60_000;
+    this.maxBackoffMs = opts.maxBackoffMs ?? 5_000;
+    this.unauthorizedRetryMs = opts.unauthorizedRetryMs ?? 5 * 60_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.log = opts.log ?? ((line) => process.stderr.write(`things-mcp relay: ${line}\n`));
+    this.log = opts.log ?? ((line) => logLine(`things-mcp relay: ${line}`));
   }
 
   async start(): Promise<void> {
@@ -112,13 +124,15 @@ export class RelayClientTransport implements Transport {
 
   async send(message: JSONRPCMessage): Promise<void> {
     const url = new URL("agent/deliver", this.endpointBase());
+    const body = this.deliverBody(message);
+    if (body === undefined) return;
     let lastError: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await this.fetchImpl(url, {
           method: "POST",
           headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-          body: JSON.stringify([message]),
+          body,
           signal: this.abort.signal,
         });
         if (res.ok) return;
@@ -131,8 +145,27 @@ export class RelayClientTransport implements Transport {
       await this.sleep(250 * 2 ** attempt);
     }
     const error = lastError instanceof Error ? lastError : new Error("deliver failed");
-    this.onerror?.(error);
+    this.log(`could not deliver a message (${describeFetchError(error)}); it is lost`);
     throw error;
+  }
+
+  /**
+   * The request body for one message. The relay refuses bodies over its
+   * limit, which would leave the caller waiting, so an oversized response is
+   * swapped for a small error.
+   */
+  private deliverBody(message: JSONRPCMessage): string | undefined {
+    const body = JSON.stringify([message]);
+    if (Buffer.byteLength(body) <= MAX_DELIVER_BYTES) return body;
+    this.log(`a message of ${Buffer.byteLength(body)} bytes is over the relay's limit`);
+    if (!("id" in message) || "method" in message) return undefined;
+    return JSON.stringify([
+      {
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32603, message: "Result too large for the relay; ask for less (limit, max)." },
+      },
+    ]);
   }
 
   async close(): Promise<void> {
@@ -160,7 +193,8 @@ export class RelayClientTransport implements Transport {
         url.searchParams.set("wait", String(this.pollWaitSec));
         const res = await this.fetchImpl(url, {
           headers: { authorization: `Bearer ${this.token}` },
-          signal: this.abort.signal,
+          // A dead connection must not hang the loop past the relay's wait.
+          signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout((this.pollWaitSec + 10) * 1000)]),
         });
         if (res.status === 204) {
           if (!wasConnected) this.log("connected");
@@ -169,9 +203,17 @@ export class RelayClientTransport implements Transport {
           backoff = 0;
           continue;
         }
-        if (res.status !== 200) {
-          throw new Error(`poll returned HTTP ${res.status}${res.status === 401 ? " (agent token rejected)" : ""}`);
+        if (res.status === 401) {
+          this.log(
+            "ERROR: the relay rejected the agent token (HTTP 401). Remote access is down until the relay " +
+              `has this Mac's token hash; trying again in ${Math.round(this.unauthorizedRetryMs / 1000)} s`,
+          );
+          wasConnected = false;
+          lastReason = "";
+          await this.sleep(this.unauthorizedRetryMs);
+          continue;
         }
+        if (res.status !== 200) throw new Error(`poll returned HTTP ${res.status}`);
         if (!wasConnected) this.log("connected");
         wasConnected = true;
         lastReason = "";
@@ -195,7 +237,6 @@ export class RelayClientTransport implements Transport {
         else if (reason !== lastReason) this.log(`cannot reach the relay (${reason}); retrying`);
         lastReason = reason;
         wasConnected = false;
-        this.onerror?.(err instanceof Error ? err : new Error(String(err)));
         backoff = Math.min(this.maxBackoffMs, backoff === 0 ? 1000 : backoff * 2);
         await this.sleep(backoff / 2 + Math.random() * (backoff / 2));
       }

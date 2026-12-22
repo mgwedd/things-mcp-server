@@ -17,7 +17,7 @@ import { snapshot } from "../snapshot.js";
 export const SnapshotInput = z.object({
   force: z.boolean().optional().default(false).describe("Bypass cache; re-read from Things."),
   includeProjects: z.boolean().optional().default(true).describe("Include projects in the snapshot (heavier query)."),
-});
+}).strict();
 
 export async function getSnapshot(args: z.infer<typeof SnapshotInput>): Promise<unknown> {
   return snapshot({

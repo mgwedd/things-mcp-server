@@ -17,6 +17,13 @@ import {
 import { getToolPolicy, reloadPolicy } from "./policy.js";
 import { executeTool, toolAdvertisement, TOOLS } from "./tools/index.js";
 
+/** Sent to clients at initialize; some are agents working unattended. */
+export const SERVER_INSTRUCTIONS =
+  "Read before writing: look up the item and its id first. " +
+  "If a write ends in an error that says the outcome is unknown, or times out, never retry it " +
+  "without reading Things first; it may already have happened. " +
+  "Deletes need the owner present at the Mac to approve them.";
+
 export function createServer(): Server {
   const server = new Server(
     {
@@ -29,6 +36,7 @@ export function createServer(): Server {
         // told when it changes (reloadPolicyFor).
         tools: { listChanged: true },
       },
+      instructions: SERVER_INSTRUCTIONS,
     },
   );
 

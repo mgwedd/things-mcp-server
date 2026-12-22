@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { encryptField, keyFromHex } from "./crypto.js";
 import { getAuditKey, hasSecret, KNOWN_ACCOUNTS, setSecret } from "./keychain.js";
 import { redactArgs } from "./redact.js";
+import { logLine } from "./log.js";
 
 const SUPPORT_DIR = join(
   homedir(),
@@ -126,9 +127,7 @@ export function logCall(record: AuditRecord): void {
       );
     })
     .catch((err) => {
-      process.stderr.write(
-        `things-mcp: audit log write failed: ${err instanceof Error ? err.message : err}\n`,
-      );
+      logLine(`things-mcp: audit log write failed: ${err instanceof Error ? err.message : err}`);
     });
 }
 

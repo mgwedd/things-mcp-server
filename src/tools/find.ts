@@ -19,6 +19,7 @@ import {
   type AreaInfo,
   type ProjectDetail,
   type TodoDetail,
+  type TodoPage,
   type TodoSummary,
 } from "../applescript.js";
 import {
@@ -35,6 +36,17 @@ export interface ListResult {
   items: TodoSummary[];
 }
 
+export interface PagedResult extends ListResult {
+  /** Matching to-dos in the whole list. */
+  total: number;
+  offset: number;
+  /** Pass as `offset` for the rest; absent when this is the end. */
+  nextOffset?: number;
+}
+
+/** Keeps a page far below the relay's 4 MB limit, however long the notes are. */
+export const MAX_PAGE_BYTES = 1_000_000;
+
 const BUILTIN_LIST_MAP: Record<string, string> = {
   inbox: "Inbox",
   today: "Today",
@@ -49,8 +61,9 @@ const BUILTIN_LIST_MAP: Record<string, string> = {
  * Unified to-do listing. Drives Inbox/Today/Anytime/Upcoming/Someday/Logbook
  * built-in lists, plus by-area / by-tag / by-project filters.
  */
-export async function listTodos(args: z.infer<typeof ListTodosInput>): Promise<ListResult> {
-  let items: TodoSummary[];
+export async function listTodos(args: z.infer<typeof ListTodosInput>): Promise<PagedResult> {
+  const page = { offset: args.offset, limit: args.limit };
+  let found: TodoPage;
   switch (args.from) {
     case "inbox":
     case "today":
@@ -59,28 +72,43 @@ export async function listTodos(args: z.infer<typeof ListTodosInput>): Promise<L
     case "someday":
     case "logbook":
     case "trash":
-      items = await getTodos(BUILTIN_LIST_MAP[args.from]!);
+      found = await getTodos(BUILTIN_LIST_MAP[args.from]!, page);
       break;
     case "area":
       // Ask the area itself. Filtering all of Anytime by area name read every
       // open to-do first, and timed out on a large library.
       if (!args.id && !args.name) throw new Error("from='area' requires `id` or `name`.");
-      items = args.id
-        ? await getTodosForArea({ id: args.id })
-        : await getTodosForArea({ name: args.name! });
+      found = await getTodosForArea(args.id ? { id: args.id } : { name: args.name! }, page);
       break;
     case "tag":
       if (!args.name) throw new Error("from='tag' requires `name`.");
-      items = await getTodosForTag(args.name);
+      found = await getTodosForTag(args.name, page);
       break;
     case "project":
       if (!args.id && !args.name) throw new Error("from='project' requires `name` or `id`.");
-      items = args.id
-        ? await getTodosForProject({ id: args.id })
-        : await getTodosForProject({ name: args.name! });
+      found = await getTodosForProject(args.id ? { id: args.id } : { name: args.name! }, page);
       break;
   }
-  return { count: items.length, items };
+  return pageResult(found, args.offset);
+}
+
+/** Cuts a page at MAX_PAGE_BYTES, always keeping at least one item. */
+function pageResult({ total, items }: TodoPage, offset: number): PagedResult {
+  let bytes = 0;
+  let count = 0;
+  for (const item of items) {
+    bytes += Buffer.byteLength(JSON.stringify(item, null, 2));
+    if (count > 0 && bytes > MAX_PAGE_BYTES) break;
+    count++;
+  }
+  const next = offset + count;
+  return {
+    count,
+    total,
+    offset,
+    ...(count > 0 && next < total ? { nextOffset: next } : {}),
+    items: items.slice(0, count),
+  };
 }
 
 export async function findTodos(args: z.infer<typeof FindTodosInput>): Promise<ListResult> {

@@ -52,7 +52,7 @@ describe("AppleScript scripts", () => {
     const script = deadlineWindowScript(7);
     assert.doesNotMatch(script, /\bwhose\b/);
     assert.match(script, /repeat with t in to dos of list \(listRef as string\)/);
-    assert.match(script, /\{"Inbox", "Anytime", "Upcoming"\}/);
+    assert.match(script, /\{"Inbox", "Anytime", "Upcoming", "Someday"\}/);
     assert.match(script, /try\s+set d to due date of t\s+end try/);
     assert.match(script, /if d is not missing value then\s+if d is less than or equal to cutoff/);
   });

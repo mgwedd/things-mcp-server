@@ -86,18 +86,25 @@ things-audit --tail 50      # decrypted view; also --tool, --outcome, --since, -
 
 ## Remote access (optional)
 
-A relay lets Claude's web and mobile apps use Things as a custom connector, over OAuth with a passphrase you set. The Mac only dials out to the relay, and `things-mcp-server` itself never opens a port. Two ways to run it:
+[mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) lets Claude's web and mobile apps use Things as a custom connector, over OAuth with a passphrase you set. It runs as a gateway on the Mac (or a relay on a Linux host), and `things-mcp-server` is one agent behind it: the Mac only dials out, and `things-mcp-server` itself never opens a port. Through a gateway the tools are named `things__*`.
 
-- **On a Linux host**, behind Caddy, with the Mac connecting over Tailscale.
-- **On the Mac itself**, in a locked-down container inside a small [Colima](https://github.com/abiosoft/colima) VM, published with [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel). One script sets it up: `deploy/macos/install-relay.sh`.
+Setup for the Things agent is in [docs/remote-access.md](docs/remote-access.md).
 
-Steps for both are in [docs/remote-access.md](docs/remote-access.md).
+## Unattended use
+
+A client working on its own can rely on this (D-021):
+
+- A write by id checks that the item exists first, and a create returns the new id.
+- Every call ends within about 50 seconds. A write that fails or overruns after it was sent says the outcome is unknown: read before retrying.
+- `list_todos` returns a page (`limit`, default 100, and `offset`); unknown arguments are rejected.
+
+The check is that the item exists, not that Things applied the change: the URL scheme reports nothing back, so read the item if it matters.
 
 ## Security
 
 - The Things token is read from the Keychain, kept in memory only and cleared on exit. It is never written to disk or logged.
 - Capture tools cannot change existing items.
-- The relay holds only hashes of its credentials and cannot reach your files, Keychain or Things.
+- The relay (mac-mcp-relay) holds only hashes of its credentials and cannot reach your files, Keychain or Things.
 
 See [SECURITY.md](SECURITY.md) for the threat model and [DECISIONS.md](DECISIONS.md) for the reasoning behind the design.
 

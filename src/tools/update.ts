@@ -17,6 +17,7 @@ import {
   UpdateTodoInput,
 } from "../types.js";
 import type { ToolResult } from "./add.js";
+import { createAndFind, requireItem } from "./verify.js";
 
 function redactUrl(url: string): string {
   return url.replace(/auth-token=[^&]+/, "auth-token=[REDACTED]");
@@ -35,6 +36,11 @@ export async function updateTodo(
       dryRun: true,
     };
   }
+  const item = await requireItem(args.id, "to do");
+  if (args.duplicate) {
+    const ids = await createAndFind("to do", [args.title ?? item.name], () => openUrl(url));
+    return { url: redactUrl(url), id: ids[0]!, ids, message: `Duplicated to-do ${args.id}` };
+  }
   await openUrl(url);
   return { url: redactUrl(url), message: `Updated to-do ${args.id}` };
 }
@@ -51,6 +57,11 @@ export async function updateProject(
       message: "Dry run — URL not invoked. Token redacted.",
       dryRun: true,
     };
+  }
+  const item = await requireItem(args.id, "project");
+  if (args.duplicate) {
+    const ids = await createAndFind("project", [args.title ?? item.name], () => openUrl(url));
+    return { url: redactUrl(url), id: ids[0]!, ids, message: `Duplicated project ${args.id}` };
   }
   await openUrl(url);
   return { url: redactUrl(url), message: `Updated project ${args.id}` };
@@ -105,9 +116,12 @@ export async function cloneProject(
       dryRun: true,
     };
   }
-  await openUrl(url);
+  await requireItem(args.id, "project");
+  const ids = await createAndFind("project", [args.title], () => openUrl(url));
   return {
     url: redactUrl(url),
+    id: ids[0]!,
+    ids,
     message: `Cloned project ${args.id} → "${args.title}"${args.area ? ` in ${args.area}` : ""}`,
   };
 }

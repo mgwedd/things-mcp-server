@@ -10,6 +10,8 @@
 
 import { spawn } from "node:child_process";
 
+import { markWrite, stepTimeout } from "./deadline.js";
+
 // ------------------------------ types --------------------------------------
 
 export type WhenValue =
@@ -230,13 +232,31 @@ export function buildSearchUrl(p: SearchParams): string {
 
 // ----------------------------- execution -----------------------------------
 
+/** `-g` keeps Things in the background: an unattended write must not take over the screen. */
+export function openArgs(url: string, foreground = false): string[] {
+  return foreground ? [url] : ["-g", url];
+}
+
+/** Stands in for `open` in tests, so none of them reaches Things. */
+type Opener = (args: string[]) => Promise<void>;
+let opener: Opener | undefined;
+
+export function setOpenerForTests(fake: Opener | undefined): void {
+  opener = fake;
+}
+
 /**
  * Open a things:/// URL via macOS `open`. The Things app handles it.
- * Returns when `open` exits (which is fast; it doesn't wait for Things to finish).
+ * Returns when `open` exits (which is fast; it doesn't wait for Things to
+ * finish, and says nothing about what Things did with it).
  */
-export async function openUrl(url: string): Promise<void> {
+export async function openUrl(url: string, opts: { foreground?: boolean } = {}): Promise<void> {
+  const timeoutMs = stepTimeout(10_000);
+  markWrite();
+  const args = openArgs(url, opts.foreground);
+  if (opener) return opener(args);
   return new Promise((resolve, reject) => {
-    const proc = spawn("open", [url], { stdio: "ignore" });
+    const proc = spawn("open", args, { stdio: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
     proc.on("error", (err) => reject(err));
     proc.on("close", (code) => {
       if (code === 0) resolve();

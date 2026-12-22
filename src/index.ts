@@ -18,10 +18,12 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import { closeAuditDb } from "./audit.js";
 import { clearSecretCache, getRelayAgentToken } from "./keychain.js";
+import { logLine } from "./log.js";
 import { RelayClientTransport, validateRelayUrl } from "./relay-transport.js";
 import { createServer, reloadPolicyFor } from "./server.js";
 
 const server = createServer();
+server.onerror = (err) => logLine(`things-mcp: ${err.message}`);
 
 // ----------------------------- lifecycle -----------------------------------
 
@@ -30,7 +32,7 @@ async function createTransport(): Promise<Transport> {
   if (!relayUrl) return new StdioServerTransport();
   const baseUrl = validateRelayUrl(relayUrl);
   const token = await getRelayAgentToken();
-  process.stderr.write(`things-mcp: serving through relay at ${baseUrl.host}\n`);
+  logLine(`things-mcp: serving through relay at ${baseUrl.host}`);
   return new RelayClientTransport({ baseUrl, token });
 }
 
@@ -44,13 +46,12 @@ async function main(): Promise<void> {
   process.on("SIGHUP", () => {
     reloadPolicyFor(server).then(
       (result) =>
-        process.stderr.write(
+        logLine(
           result.announced
-            ? "things-mcp: policy reloaded\n"
-            : `things-mcp: policy reloaded, but clients were not told (${result.error})\n`,
+            ? "things-mcp: policy reloaded"
+            : `things-mcp: policy reloaded, but clients were not told (${result.error})`,
         ),
-      (err: unknown) =>
-        process.stderr.write(`things-mcp: policy reload failed: ${err instanceof Error ? err.message : err}\n`),
+      (err: unknown) => logLine(`things-mcp: policy reload failed: ${err instanceof Error ? err.message : err}`),
     );
   });
 
@@ -66,6 +67,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  process.stderr.write(`things-mcp: fatal: ${err instanceof Error ? err.stack : err}\n`);
+  logLine(`things-mcp: fatal: ${err instanceof Error ? err.stack : err}`);
   process.exit(1);
 });

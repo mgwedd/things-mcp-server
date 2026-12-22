@@ -28,11 +28,13 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `DECISIONS.md` | Why we chose each major design point. **Read before refactoring.** |
 | `src/index.ts` | Process entry: stdio or relay transport, SIGHUP/SIGTERM handlers |
 | `src/server.ts` | The MCP server: tools/list, tool dispatch through `executeTool()`, policy reload that sends `notifications/tools/list_changed` |
-| `src/relay-transport.ts` | Mac side of remote access: dials out to the relay and long-polls (D-015) |
-| `src/relay/*.ts` | The relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Runs on Linux or on the Mac as its own user. Cross-platform, no Things code |
+| `src/relay-transport.ts` | Mac side of remote access: dials out to the mac-mcp-relay gateway and long-polls (D-015, D-021) |
+| `src/deadline.ts` | The one time budget each tool call runs under (D-021) |
+| `src/tools/verify.ts` | Checks an item exists before a write, and finds the id of a created one (D-021) |
+| `src/relay/*.ts` | Superseded by [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), kept for rollback. The old relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Runs on Linux or on the Mac as its own user. Cross-platform, no Things code |
 | `src/scripts/relay-token.ts` | `things-relay-token` — creates the Mac's agent token in Keychain, prints only its hash |
-| `deploy/` | systemd unit and Caddyfile for the Linux relay, LaunchAgent for the Mac |
-| `deploy/macos/` | Mac-only relay (D-016): Dockerfile and compose file for the hardened relay container, install and uninstall scripts, LaunchAgent for things-mcp dialing `127.0.0.1`, the VM watchdog LaunchAgent (`relay-watchdog.sh`, every 60 s, D-018), `relay-status.sh`, `relay-memory.sh`, `relay-logs.sh` |
+| `deploy/` | LaunchAgent for the Mac agent; systemd unit and Caddyfile for the old Linux relay |
+| `deploy/macos/` | `update-agent.sh` (run by mac-mcp-relay's updater) and `launchd.sh`; the rest is the old Mac-only relay (D-016), for rollback only: Dockerfile and compose file for the hardened relay container, install and uninstall scripts, LaunchAgent for things-mcp dialing `127.0.0.1`, the VM watchdog LaunchAgent (`relay-watchdog.sh`, every 60 s, D-018), `relay-status.sh`, `relay-memory.sh`, `relay-logs.sh` |
 | `src/tools/index.ts` | Tool registry (`TOOLS`, each with a tier), `executeTool()` / `runWithPolicy()` with policy, owner confirmation and audit, `toolAdvertisement()` |
 | `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot, manage: areas, tags, status changes, deletes) |
 | `src/things-url.ts` | URL builders for `things:///` commands, percent encoding |
