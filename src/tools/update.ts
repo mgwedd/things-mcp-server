@@ -3,6 +3,7 @@
  */
 
 import { z } from "zod";
+import { getItemName } from "../applescript.js";
 import { getThingsToken } from "../keychain.js";
 import {
   buildUpdateProjectUrl,
@@ -36,9 +37,10 @@ export async function updateTodo(
       dryRun: true,
     };
   }
-  const item = await requireItem(args.id, "to do");
+  await requireItem(args.id, "to do");
   if (args.duplicate) {
-    const ids = await createAndFind("to do", [args.title ?? item.name], () => openUrl(url));
+    const title = args.title ?? (await getItemName("to do", args.id));
+    const ids = await createAndFind("to do", [title], () => openUrl(url));
     return { url: redactUrl(url), id: ids[0]!, ids, message: `Duplicated to-do ${args.id}` };
   }
   await openUrl(url);
@@ -58,9 +60,10 @@ export async function updateProject(
       dryRun: true,
     };
   }
-  const item = await requireItem(args.id, "project");
+  await requireItem(args.id, "project");
   if (args.duplicate) {
-    const ids = await createAndFind("project", [args.title ?? item.name], () => openUrl(url));
+    const title = args.title ?? (await getItemName("project", args.id));
+    const ids = await createAndFind("project", [title], () => openUrl(url));
     return { url: redactUrl(url), id: ids[0]!, ids, message: `Duplicated project ${args.id}` };
   }
   await openUrl(url);

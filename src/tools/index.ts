@@ -8,9 +8,11 @@
 import { ZodTypeAny } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { isNotPermitted } from "../applescript.js";
 import { logCall, type AuditRecord } from "../audit.js";
 import { dialogConfirmer, type Confirmer } from "../confirm.js";
 import { Call, DeadlineError } from "../deadline.js";
+import { NothingChangedError } from "../errors.js";
 import { clearSnapshotCache } from "../snapshot.js";
 import { checkAndRecordRateLimit, getToolPolicy, type Decision, type ToolPolicy } from "../policy.js";
 import {
@@ -562,7 +564,14 @@ export async function runWithPolicy(
     return { ok: true, data, policyDecision: policy.decision };
   } catch (err) {
     let msg = err instanceof Error ? err.message : String(err);
-    if (writes && call.writeStarted) {
+    if (isNotPermitted(err) && !call.urlSent) {
+      msg =
+        "Not run: macOS has not allowed this server to control Things (-1743). In System Settings > " +
+        "Privacy & Security > Automation, turn on Things3 for the app that runs things-mcp, then retry. " +
+        "Nothing was changed.";
+    } else if (err instanceof NothingChangedError) {
+      // Things answered, so the script having started leaves nothing in doubt.
+    } else if (writes && call.writeStarted) {
       msg =
         `Outcome unknown: ${msg}. The change may or may not have been made. ` +
         "Read or search Things before retrying.";

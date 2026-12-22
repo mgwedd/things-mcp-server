@@ -95,8 +95,9 @@ Setup for the Things agent is in [docs/remote-access.md](docs/remote-access.md).
 A client working on its own can rely on this (D-021):
 
 - A write by id checks that the item exists first, and a create returns the new id.
-- Every call ends within about 50 seconds. A write that fails or overruns after it was sent says the outcome is unknown: read before retrying.
+- Every call ends within about 50 seconds. A write that fails or overruns after it was sent says the outcome is unknown: read before retrying. A missing item or a refused Automation permission says nothing was changed.
 - `list_todos` returns a page (`limit`, default 100, and `offset`); unknown arguments are rejected.
+- `bulk_create` takes at most 50 items per call.
 
 The check is that the item exists, not that Things applied the change: the URL scheme reports nothing back, so read the item if it matters.
 

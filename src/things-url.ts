@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 
-import { markWrite, stepTimeout } from "./deadline.js";
+import { markUrlSent, stepTimeout } from "./deadline.js";
 
 // ------------------------------ types --------------------------------------
 
@@ -252,7 +252,7 @@ export function setOpenerForTests(fake: Opener | undefined): void {
  */
 export async function openUrl(url: string, opts: { foreground?: boolean } = {}): Promise<void> {
   const timeoutMs = stepTimeout(10_000);
-  markWrite();
+  markUrlSent();
   const args = openArgs(url, opts.foreground);
   if (opener) return opener(args);
   return new Promise((resolve, reject) => {

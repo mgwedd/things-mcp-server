@@ -20,6 +20,11 @@ export class AppleScriptError extends Error {
   }
 }
 
+/** macOS refused the Apple event, so Things never received it. */
+export function isNotPermitted(err: unknown): boolean {
+  return err instanceof AppleScriptError && err.stderr.includes("(-1743)");
+}
+
 /** Longer than any healthy read; shorter than the relay's 60 s request timeout. */
 export const SCRIPT_TIMEOUT_MS = 45_000;
 
@@ -266,7 +271,7 @@ export const MISSING = "␂MISSING␂";
  * (-1743), Things not running (-600, -609) or not answering (-1712). They are
  * re-raised instead of being read as "not found".
  */
-const RAISE_UNLESS_MISSING = `on error errText number errNum
+export const RAISE_UNLESS_MISSING = `on error errText number errNum
     if errNum is in {-1743, -600, -609, -1712} then error errText number errNum`;
 
 /**
@@ -451,6 +456,21 @@ export async function getItemRefs(ids: string[]): Promise<ItemRef[]> {
     const [id, kind, name] = row.split(TSV_SEP);
     return { id: id ?? "", kind: kind === "to do" || kind === "project" ? kind : null, name: name ?? "" };
   });
+}
+
+/**
+ * An item's name exactly as Things stores it. Rows clean tabs out of names,
+ * so a title search needs this instead; the name is the whole output.
+ */
+export function itemNameScript(kind: WritableKind, id: string): string {
+  return `tell application "Things3"
+  return name of ${kind} id "${escapeAppleScript(id)}"
+end tell
+`;
+}
+
+export async function getItemName(kind: WritableKind, id: string): Promise<string> {
+  return (await runScript(itemNameScript(kind, id))).replace(/\n$/, "");
 }
 
 export function idsByTitleScript(kind: WritableKind, titles: string[]): string {

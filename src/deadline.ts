@@ -23,6 +23,8 @@ const calls = new AsyncLocalStorage<Call>();
 export class Call {
   /** Set once a command that can change Things has been started. */
   writeStarted = false;
+  /** Set once a things:/// URL has been handed to `open`. */
+  urlSent = false;
   private readonly end: number;
 
   constructor(readonly budgetMs: number = CALL_BUDGET_MS) {
@@ -59,6 +61,17 @@ export function stepTimeout(wanted: number): number {
   const left = call.remaining();
   if (left <= 0) throw new DeadlineError(call.budgetMs);
   return Math.min(wanted, left);
+}
+
+/** `promise`, rejecting if the current call's budget runs out first. */
+export function withinDeadline<T>(promise: Promise<T>): Promise<T> {
+  return calls.getStore()?.run(() => promise) ?? promise;
+}
+
+export function markUrlSent(): void {
+  const call = calls.getStore();
+  if (call) call.urlSent = true;
+  markWrite();
 }
 
 export function markWrite(): void {

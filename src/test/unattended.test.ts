@@ -3,13 +3,21 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { getEventListeners } from "node:events";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-import { AS_HELPERS, ROW_SEP, TSV_SEP, searchTodosScript, setScriptExecForTests, todoListScript } from "../applescript.js";
+import { AppleScriptError, AS_HELPERS, ROW_SEP, TSV_SEP, searchTodosScript, setScriptExecForTests, todoListScript } from "../applescript.js";
+import {
+  createTagScript,
+  deleteItemsScript,
+  deleteTagScript,
+  updateAreaScript,
+  updateTagScript,
+} from "../applescript-write.js";
 import { type AuditRecord } from "../audit.js";
 import { cacheSecretForTests, clearSecretCache, KNOWN_ACCOUNTS } from "../keychain.js";
 import { MAX_DELIVER_BYTES, RelayClientTransport } from "../relay-transport.js";
@@ -44,6 +52,8 @@ function fakeThings(script: string): string {
       .map((title) => ["ids", ...things.filter((t) => t.kind === kind && t.name === title).map((t) => t.id)].join(TSV_SEP))
       .join(ROW_SEP);
   }
+  const named = /return name of (?:to do|project) id "([^"]*)"/.exec(script);
+  if (named) return `${things.find((t) => t.id === named[1])!.name}\n`;
   return "";
 }
 
@@ -150,6 +160,133 @@ describe("creates return the new id", () => {
     assert.match(res.error!, /^Outcome unknown: .*Read or search Things before retrying/);
     assert.equal(res.logs[0]?.outcome, "error");
   });
+});
+
+describe("a write that changed nothing says so", () => {
+  const answers: [string, Record<string, unknown>, string, RegExp][] = [
+    ["delete_tag", { name: "nope" }, "missing", /^Tag not found: "nope"\. Nothing was changed\.$/],
+    ["update_area", { id: "bad", name: "x" }, "missing", /^Area not found: id bad\. Nothing was changed\.$/],
+    ["create_tag", { name: "a", parent: "bad" }, "no-parent", /^Parent tag not found: "bad"\. Nothing was changed\.$/],
+    ["update_tag", { name: "nope", newName: "x" }, "missing", /^Tag not found: "nope"\. Nothing was changed\.$/],
+    ["update_tag", { name: "a", parent: "bad" }, "no-parent", /^Parent tag not found: "bad"\. Nothing was changed\.$/],
+  ];
+  for (const [name, args, answer, message] of answers) {
+    it(`${name} answered "${answer}"`, async () => {
+      setScriptExecForTests(async () => answer);
+      const res = await call(name, args);
+      assert.equal(res.ok, false);
+      assert.match(res.error!, message);
+    });
+  }
+
+  const refused = () => {
+    throw new AppleScriptError(
+      "osascript exited 1",
+      "execution error: Not authorized to send Apple events to Things3. (-1743)",
+    );
+  };
+
+  for (const [name, args] of [
+    ["empty_trash", {}],
+    ["delete_tag", { name: "x" }],
+    ["add_todo", { title: "x" }],
+  ] as const) {
+    it(`${name} without Automation permission was not run`, async () => {
+      setScriptExecForTests(async () => refused());
+      const res = await call(name, args);
+      assert.match(res.error!, /^Not run: .*Privacy & Security > Automation.*Nothing was changed\.$/);
+      assert.deepEqual(opened, []);
+    });
+  }
+
+  it("stays unknown when permission is refused after the URL was sent", async () => {
+    setScriptExecForTests(async (s) => (opened.length > 0 ? refused() : fakeThings(s)));
+    const res = await call("add_todo", { title: "x" });
+    assert.match(res.error!, /^Outcome unknown: /);
+  });
+
+  it("does not let a lookup read a permission error as \"missing\"", () => {
+    for (const script of [
+      deleteItemsScript("to do", ["t"]),
+      deleteTagScript("t"),
+      updateAreaScript("a", { name: "n" }),
+      createTagScript("c", "p"),
+      updateTagScript("t", { parent: "p" }),
+    ]) {
+      const handlers = script.match(/on error.*\n.*/g)!;
+      for (const handler of handlers) assert.match(handler, /errNum is in \{-1743,.*then error/);
+    }
+  });
+});
+
+describe("concurrent creates", () => {
+  it("each get their own id", async () => {
+    let n = 0;
+    // Things shows the item a little after `open` returns.
+    onOpen = () => {
+      const id = `new${++n}`;
+      setTimeout(() => things.push({ id, kind: "to do", name: "Same" }), 5);
+    };
+    createWait.timeoutMs = 500;
+    const [a, b] = await Promise.all([call("add_todo", { title: "Same" }), call("add_todo", { title: "Same" })]);
+    assert.deepEqual(a.data?.ids, ["new1"]);
+    assert.deepEqual(b.data?.ids, ["new2"]);
+  });
+
+  it("send nothing when the budget runs out waiting for the one ahead", async () => {
+    createWait.timeoutMs = 150;
+    const first = call("add_todo", { title: "first" });
+    const second = await call("add_todo", { title: "second" }, 30);
+    assert.match(second.error!, /did not finish within.*nothing was changed/);
+    await first;
+    assert.equal(opened.length, 1);
+    // The queue is free again.
+    onOpen = () => things.push({ id: "t3", kind: "to do", name: "third" });
+    assert.equal((await call("add_todo", { title: "third" })).data?.id, "t3");
+    assert.equal(opened.length, 2);
+  });
+});
+
+describe("bulk_create", () => {
+  const todo = (title: string) => ({ type: "to-do", attributes: { title } });
+
+  it("sends the trimmed title it searches for", async () => {
+    onOpen = () => things.push({ id: "t1", kind: "to do", name: "Pack" });
+    const res = await call("bulk_create", { data: [todo("  Pack ")] });
+    assert.deepEqual(res.data?.ids, ["t1"]);
+    const sent = new URL(opened[0]!.at(-1)!).searchParams.get("data")!;
+    assert.deepEqual(JSON.parse(sent), [todo("Pack")]);
+  });
+
+  it("refuses a title of more than one line", async () => {
+    const res = await call("bulk_create", { data: [todo("a\nb")] });
+    assert.match(res.error!, /A title is one line/);
+    assert.deepEqual(opened, []);
+  });
+
+  it("takes 50 items and no more", async () => {
+    const schema = tool("bulk_create").inputSchema;
+    assert.equal(schema.safeParse({ data: Array(50).fill(todo("x")) }).success, true);
+    const res = await call("bulk_create", { data: Array(51).fill(todo("x")) });
+    assert.match(res.error!, /at most 50 items per call/);
+    assert.deepEqual(opened, []);
+  });
+});
+
+describe("duplicate", () => {
+  for (const [name, kind] of [["update_todo", "to do"], ["update_project", "project"]] as const) {
+    it(`${name} finds the copy of a name with a tab in it`, async () => {
+      things = [{ id: "a", kind, name: "Plan\tB " }];
+      setScriptExecForTests(async (s) => {
+        // As the real script does, the row has the tab cleaned out.
+        const out = fakeThings(s);
+        return s.includes("set theKind") ? ["a", kind, "Plan B "].join(TSV_SEP) : out;
+      });
+      onOpen = () => things.push({ id: "copy", kind, name: "Plan\tB " });
+      const res = await call(name, { id: "a", duplicate: true });
+      assert.equal(res.data?.id, "copy");
+    });
+  }
 });
 
 describe("one time budget per call", () => {
@@ -449,6 +586,27 @@ describe("relay agent transport", () => {
     await t.close();
     assert.equal(calls, 1);
     assert.match(lines[0]!, /^ERROR: .*rejected the agent token/);
+  });
+
+  it("leaves no abort listener behind each wait", async () => {
+    let calls = 0;
+    let t: RelayClientTransport | undefined;
+    await new Promise<void>((done) => {
+      t = new RelayClientTransport({
+        ...options,
+        unauthorizedRetryMs: 1,
+        log: () => undefined,
+        fetchImpl: (async (_url: unknown, init: RequestInit) => {
+          if (++calls < 5) return new Response(null, { status: 401 });
+          done();
+          return hang(init.signal!);
+        }) as typeof fetch,
+      });
+      void t.start();
+    });
+    const { signal } = (t as unknown as { abort: AbortController }).abort;
+    assert.deepEqual(getEventListeners(signal, "abort"), []);
+    await t!.close();
   });
 
   it("logs a message it could not deliver", async () => {

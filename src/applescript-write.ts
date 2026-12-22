@@ -10,7 +10,7 @@
  * or logs titles beyond what the caller asked for.
  */
 
-import { escapeAppleScript, ROW_SEP, runScript, TSV_SEP } from "./applescript.js";
+import { escapeAppleScript, RAISE_UNLESS_MISSING, ROW_SEP, runScript, TSV_SEP } from "./applescript.js";
 
 export type ItemKind = "to do" | "project" | "area";
 
@@ -44,7 +44,7 @@ export function itemsInfoScript(kind: ItemKind, ids: string[]): string {
       set x to ${kind} id theId
       set nm to name of x
       set k to class of x
-    on error
+    ${RAISE_UNLESS_MISSING}
       set end of rows to theId & "${TSV_SEP}missing${TSV_SEP}${TSV_SEP}0"
       set x to missing value
     end try
@@ -106,7 +106,7 @@ export function deleteItemsScript(kind: ItemKind, ids: string[]): string {
         delete x
         set end of rows to theId & "${TSV_SEP}deleted"
       end if
-    on error
+    ${RAISE_UNLESS_MISSING}
       set end of rows to theId & "${TSV_SEP}missing"
     end try
   end repeat
@@ -147,7 +147,7 @@ export function deleteTagScript(name: string): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
   delete t
@@ -165,7 +165,7 @@ export function tagInfoScript(name: string): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
   set n to 0
@@ -237,7 +237,7 @@ export function updateAreaScript(id: string, changes: AreaChanges): string {
   try
     set a to area id "${escapeAppleScript(id)}"
     get name of a
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
 ${lines.map((l) => `  ${l}`).join("\n")}
@@ -258,7 +258,7 @@ export function createTagScript(name: string, parent?: string): string {
     ? `  try
     set p to tag "${escapeAppleScript(parent)}"
     get name of p
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "no-parent"
   end try
 `
@@ -289,7 +289,7 @@ export function updateTagScript(name: string, changes: TagChanges): string {
     lines.push(`try
     set p to tag "${escapeAppleScript(changes.parent)}"
     get name of p
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "no-parent"
   end try`);
     lines.push("set parent tag of t to p");
@@ -301,7 +301,7 @@ export function updateTagScript(name: string, changes: TagChanges): string {
   try
     set t to tag "${escapeAppleScript(name)}"
     get name of t
-  on error
+  ${RAISE_UNLESS_MISSING}
     return "missing"
   end try
 ${lines.map((l) => `  ${l}`).join("\n")}

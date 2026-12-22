@@ -54,8 +54,17 @@ export const AddProjectInput = z.object({
   reveal: z.boolean().optional().default(false),
 }).strict();
 
+// Only the title is checked: it is what finds the new item again, so what is
+// sent has to be what is searched for. Everything else passes through to Things.
+const BulkCreateItem = z.object({
+  attributes: z.object({ title: Title.optional() }).passthrough().optional(),
+  type: z.string().optional(),
+  operation: z.unknown().optional(),
+}).passthrough();
+
 export const BulkCreateInput = z.object({
-  data: z.array(z.unknown()).describe(
+  data: z.array(BulkCreateItem).max(50, "bulk_create takes at most 50 items per call; send the rest in further calls.").describe(
+    "At most 50 items. " +
     "JSON array per Things JSON spec (https://culturedcode.com/things/support/articles/2803573/). " +
       "Each element is a {type, attributes} object; type is 'to-do', 'project', 'heading', or 'checklist-item'. " +
       "Operation must be 'create' (omit `operation` field) — use bulk_reorganize for updates.",

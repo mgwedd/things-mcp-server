@@ -5,7 +5,7 @@
  */
 
 import { getIdsByTitle, getItemRefs, type ItemRef, type WritableKind } from "../applescript.js";
-import { stepTimeout } from "../deadline.js";
+import { stepTimeout, withinDeadline } from "../deadline.js";
 
 const WORDS: Record<WritableKind, string> = { "to do": "to-do", project: "project" };
 
@@ -33,33 +33,73 @@ export async function requireItem(id: string, kind: WritableKind): Promise<ItemR
   return ref!;
 }
 
+/** Resolves when the last create queued so far has finished. */
+let lastCreate: Promise<void> = Promise.resolve();
+
+/**
+ * Creates run one at a time in this process: a second one in flight with the
+ * same title would look new to the first. Returns the release. Waiting counts
+ * against the call's budget, and giving up leaves nothing sent.
+ */
+async function lockCreates(): Promise<() => void> {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const ahead = lastCreate;
+  lastCreate = ahead.then(() => held);
+  try {
+    await withinDeadline(ahead);
+  } catch (err) {
+    release();
+    throw err;
+  }
+  return release;
+}
+
+export interface Titled {
+  kind: WritableKind;
+  titles: string[];
+}
+
 /**
  * Run `create`, then return the ids of the items with these titles that did
- * not exist before it. Throws when Things does not show them all in time.
+ * not exist before it, group by group. Throws when Things does not show them
+ * all in time.
  */
-export async function createAndFind(
-  kind: WritableKind,
-  titles: string[],
-  create: () => Promise<void>,
-): Promise<string[]> {
-  if (titles.length === 0) {
+export async function createAndFindAll(groups: Titled[], create: () => Promise<void>): Promise<string[]> {
+  const release = await lockCreates();
+  try {
+    const wanted = groups.filter((g) => g.titles.length > 0);
+    const before: Set<string>[] = [];
+    for (const g of wanted) before.push(new Set((await getIdsByTitle(g.kind, g.titles)).flat()));
     await create();
-    return [];
-  }
-  const before = new Set((await getIdsByTitle(kind, titles)).flat());
-  await create();
-  const end = Date.now() + createWait.timeoutMs;
-  for (;;) {
-    const fresh = (await getIdsByTitle(kind, titles)).map((ids) => ids.filter((id) => !before.has(id)));
-    // A title given twice needs two new ids; both entries see the same list.
-    const ids = [...new Set(fresh.flat())];
-    if (fresh.every((f) => f.length > 0) && ids.length >= titles.length) return ids;
-    if (Date.now() >= end) {
-      throw new Error(
-        `Things did not show the new ${WORDS[kind]}${titles.length > 1 ? "s" : ""} ` +
-          `(${ids.length} of ${titles.length} found)`,
-      );
+    const end = Date.now() + createWait.timeoutMs;
+    for (;;) {
+      const found: string[] = [];
+      let missing: Titled | undefined;
+      for (const [i, g] of wanted.entries()) {
+        const fresh = (await getIdsByTitle(g.kind, g.titles)).map((ids) => ids.filter((id) => !before[i]!.has(id)));
+        // A title given twice needs two new ids; both entries see the same list.
+        const ids = [...new Set(fresh.flat())];
+        found.push(...ids);
+        if (!fresh.every((f) => f.length > 0) || ids.length < g.titles.length) missing = g;
+      }
+      if (!missing) return found;
+      if (Date.now() >= end) {
+        const total = wanted.reduce((n, g) => n + g.titles.length, 0);
+        throw new Error(
+          `Things did not show the new ${WORDS[missing.kind]}${missing.titles.length > 1 ? "s" : ""} ` +
+            `(${found.length} of ${total} found)`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, stepTimeout(createWait.intervalMs)));
     }
-    await new Promise((r) => setTimeout(r, stepTimeout(createWait.intervalMs)));
+  } finally {
+    release();
   }
+}
+
+export function createAndFind(kind: WritableKind, titles: string[], create: () => Promise<void>): Promise<string[]> {
+  return createAndFindAll([{ kind, titles }], create);
 }

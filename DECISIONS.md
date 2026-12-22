@@ -41,9 +41,9 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 **Decision.**
 
 - **Writes by id** first ask Things, by AppleScript, what the id is. A missing id or the wrong kind fails and sends nothing; a bulk update checks all of them first.
-- **Creates** stay on the URL scheme, then report the new id: the ids of items with that exact title are read before and after `open`, and the new one is returned. If none appears, the result is "outcome unknown". The alternatives were creating by AppleScript, which has no checklist items, headings, "This Evening", reminders or natural-language dates (D-001), and x-callback-url, which needs an app bundle registered to receive the callback.
-- **One budget per call** of 50 s, shared by AppleScript, `open` and the owner dialog. No step starts after it is spent. A write that fails or overruns once something was sent says the outcome is unknown.
-- **Strict inputs.** Unknown arguments are rejected; `bulk_reorganize` accepts only updates with the documented fields, 50 at most.
+- **Creates** stay on the URL scheme, then report the new id: the ids of items with that exact title are read before and after `open`, and the new one is returned. If none appears, the result is "outcome unknown". Creates run one at a time in the process, so two calls with the same title cannot take each other's id; the wait counts against the call's budget. The alternatives were creating by AppleScript, which has no checklist items, headings, "This Evening", reminders or natural-language dates (D-001), and x-callback-url, which needs an app bundle registered to receive the callback.
+- **One budget per call** of 50 s, shared by AppleScript, `open` and the owner dialog. No step starts after it is spent. A write that fails or overruns once something was sent says the outcome is unknown, unless the answer shows nothing changed: Things said the item or parent tag does not exist, or macOS refused the Apple event (-1743) before any URL was sent.
+- **Strict inputs.** Unknown arguments are rejected; `bulk_reorganize` accepts only updates with the documented fields, 50 at most; `bulk_create` takes 50 items at most, with one-line, trimmed titles.
 - **Hints** say what a tool does: overwriting and ending tools are destructive, `show` and `search` are not read-only, and only repeatable calls are idempotent.
 
 **Consequences.**
