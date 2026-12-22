@@ -504,7 +504,7 @@ describe("server instructions", () => {
     const text = client.getInstructions() ?? "";
     assert.match(text, /Read before writing/);
     assert.match(text, /never retry it without reading/);
-    assert.match(text, /owner present at the Mac/);
+    assert.match(text, /asks the owner on the Mac is refused when nobody is there/);
     await client.close();
   });
 });
