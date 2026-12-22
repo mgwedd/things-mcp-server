@@ -10,6 +10,9 @@
  *                 they click Allow (DECISIONS.md D-017)
  *
  * Rate limits are evaluated per-tool, sliding window.
+ *
+ * Remote clients (the relay transport) also go through the `remote:` section,
+ * which ships read-only (DECISIONS.md D-022).
  */
 
 import { readFileSync } from "node:fs";
@@ -32,9 +35,17 @@ export interface ToolPolicy {
   rateLimit?: RateLimit;
 }
 
-export interface Policy {
+export interface PolicyLayer {
   tools: Record<string, ToolPolicy>;
   default: ToolPolicy;
+}
+
+export interface Policy extends PolicyLayer {
+  /** Applies over the relay only, on top of the rest. */
+  remote: PolicyLayer & {
+    /** Tools named in the owner's own `remote.tools`; those entries may loosen the policy. */
+    ownerTools: ReadonlySet<string>;
+  };
 }
 
 interface RawToolPolicy {
@@ -42,9 +53,13 @@ interface RawToolPolicy {
   rate_limit?: string; // e.g. "30/hour", "10/minute", "5/second"
 }
 
-interface RawPolicy {
+interface RawLayer {
   tools?: Record<string, RawToolPolicy>;
   default?: RawToolPolicy;
+}
+
+interface RawPolicy extends RawLayer {
+  remote?: RawLayer;
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -58,22 +73,28 @@ const USER_PATH = join(
   "policy.yaml",
 );
 
+let userPath = USER_PATH;
 let cachedPolicy: Policy | null = null;
+
+/** Tests point the owner override somewhere else; no argument restores it. */
+export function setUserPolicyPathForTests(path: string = USER_PATH): void {
+  userPath = path;
+  cachedPolicy = null;
+}
 
 export function loadPolicy(): Policy {
   if (cachedPolicy) return cachedPolicy;
 
   const base = readYaml(DEFAULT_PATH) ?? { tools: {} };
-  const user = tryReadYaml(USER_PATH);
-  const merged = mergePolicy(base, user ?? {});
+  const user = tryReadYaml(userPath);
 
-  cachedPolicy = normalize(merged);
+  cachedPolicy = normalize(base, user ?? {});
   return cachedPolicy;
 }
 
 /** The embedded default policy alone, without the owner's override. */
 export function loadDefaultPolicy(): Policy {
-  return normalize(readYaml(DEFAULT_PATH) ?? { tools: {} });
+  return normalize(readYaml(DEFAULT_PATH) ?? { tools: {} }, {});
 }
 
 export function reloadPolicy(): Policy {
@@ -81,9 +102,28 @@ export function reloadPolicy(): Policy {
   return loadPolicy();
 }
 
-export function getToolPolicy(toolName: string): ToolPolicy {
+/** From least to most restrictive. */
+const STRICTNESS: readonly Decision[] = ["allow", "confirm", "dry-run", "deny"];
+
+/**
+ * The policy for one tool. For a remote caller the `remote` section applies on
+ * top: an entry the owner wrote in their own `remote.tools` decides; otherwise
+ * the stricter of the two decisions wins, so neither the shipped remote allows
+ * nor a looser `remote.default` undoes what the policy already restricts.
+ */
+export function getToolPolicy(toolName: string, remote = false): ToolPolicy {
   const policy = loadPolicy();
-  return policy.tools[toolName] ?? policy.default;
+  const local = policy.tools[toolName] ?? policy.default;
+  if (!remote) return local;
+
+  const over = policy.remote.tools[toolName] ?? policy.remote.default;
+  const localWins =
+    !policy.remote.ownerTools.has(toolName) &&
+    STRICTNESS.indexOf(local.decision) > STRICTNESS.indexOf(over.decision);
+  return {
+    decision: localWins ? local.decision : over.decision,
+    rateLimit: over.rateLimit ?? local.rateLimit,
+  };
 }
 
 // --------------------------- rate limiting ---------------------------------
@@ -118,21 +158,32 @@ function tryReadYaml(path: string): RawPolicy | undefined {
   }
 }
 
-function mergePolicy(base: RawPolicy, user: RawPolicy): RawPolicy {
+function mergeLayer(base: RawLayer, user: RawLayer): RawLayer {
   return {
     tools: { ...(base.tools ?? {}), ...(user.tools ?? {}) },
     default: user.default ?? base.default,
   };
 }
 
-function normalize(raw: RawPolicy): Policy {
-  const defaultPolicy = normalizeTool(raw.default) ?? { decision: "allow" };
+function normalizeLayer(raw: RawLayer, fallback: Decision): PolicyLayer {
+  const defaultPolicy = normalizeTool(raw.default) ?? { decision: fallback };
   const tools: Record<string, ToolPolicy> = {};
   for (const [name, rt] of Object.entries(raw.tools ?? {})) {
     const normalized = normalizeTool(rt);
     if (normalized) tools[name] = normalized;
   }
   return { tools, default: defaultPolicy };
+}
+
+function normalize(base: RawPolicy, user: RawPolicy): Policy {
+  return {
+    ...normalizeLayer(mergeLayer(base, user), "allow"),
+    remote: {
+      // With no `remote` section at all, remote callers get nothing.
+      ...normalizeLayer(mergeLayer(base.remote ?? {}, user.remote ?? {}), "deny"),
+      ownerTools: new Set(Object.keys(user.remote?.tools ?? {})),
+    },
+  };
 }
 
 export function normalizeTool(raw: RawToolPolicy | undefined): ToolPolicy | undefined {

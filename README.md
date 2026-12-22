@@ -73,7 +73,7 @@ tools:
     rate_limit: 30/hour
 ```
 
-Decisions are `allow`, `dry-run`, `deny` and `confirm`. With `confirm`, a dialog on the Mac says what the call will change and waits for you to click Allow; Deny is the default, and no answer in 25 seconds counts as Deny, so nothing destructive runs while you are away. Destructive tools ship as `confirm`, and `empty_trash` as `deny`. Reload with `kill -HUP $(pgrep -f things-mcp-server)`. A reload tells connected clients that the tool list changed (`notifications/tools/list_changed`), so a relay or client that honours it lists the tools again and sees which are turned off.
+Decisions are `allow`, `dry-run`, `deny` and `confirm`. With `confirm`, a dialog on the Mac says what the call will change and waits for you to click Allow; Deny is the default, and no answer in 25 seconds counts as Deny, so nothing destructive runs while you are away. Destructive tools ship as `confirm`, and `empty_trash` as `deny`. Reload with `kill -HUP $(pgrep -f things-mcp-server)`. Remote clients get less: see [Remote access](#remote-access-optional). A reload tells connected clients that the tool list changed (`notifications/tools/list_changed`), so a relay or client that honours it lists the tools again and sees which are turned off.
 
 ## Audit log
 
@@ -90,9 +90,22 @@ things-audit --tail 50      # decrypted view; also --tool, --outcome, --since, -
 
 Setup for the Things agent is in [docs/remote-access.md](docs/remote-access.md).
 
+**Remote clients are read-only** (Claude Duet, claude.ai; D-022). Over the relay only the read tools are listed: `list_todos`, `find_todos`, `get_project`, `get_todo`, `list_by_deadline_window`, `list_areas`, `list_tags` and `snapshot`. Anything else, including `show` and `search` because they open windows on the Mac, is refused before it runs. Their changes to Things go through eido proposals, which you approve. Local stdio clients are not affected.
+
+The `remote:` section of the policy applies on top of the rest, for relay calls only. To let remote clients use one more tool, name it in your override; that entry then decides for remote calls:
+
+```yaml
+remote:
+  tools:
+    add_todo:
+      decision: allow     # keeps the rate limit set for add_todo
+```
+
+For tools not named there, the stricter of `remote:` and the normal policy applies, so a read tool you deny under `tools:` is off for remote clients too.
+
 ## Unattended use
 
-A client working on its own can rely on this (D-021):
+A client working on its own can rely on this (D-021). Remote clients cannot write unless you allow it (above).
 
 - A write by id checks that the item exists first, and a create returns the new id.
 - Every call ends within about 50 seconds. A write that fails or overruns after it was sent says the outcome is unknown: read before retrying. A missing item or a refused Automation permission says nothing was changed.

@@ -438,16 +438,26 @@ export interface RunDeps {
 
 const DEFAULT_DEPS: RunDeps = { log: logCall, confirm: dialogConfirmer };
 
+export interface CallOptions {
+  /** The caller is a remote client, over the relay (D-022). */
+  remote?: boolean;
+  deps?: RunDeps;
+}
+
 /**
  * Execute a named tool with policy + audit. Validates input via the tool's
  * Zod schema before dispatch.
  */
-export async function executeTool(name: string, rawArgs: unknown): Promise<ToolCallResult> {
+export async function executeTool(
+  name: string,
+  rawArgs: unknown,
+  { remote = false, deps = DEFAULT_DEPS }: CallOptions = {},
+): Promise<ToolCallResult> {
   const tool = TOOL_MAP.get(name);
   if (!tool) {
     return { ok: false, error: `Unknown tool: ${name}`, policyDecision: "n/a" };
   }
-  return runWithPolicy(tool, getToolPolicy(name), rawArgs, DEFAULT_DEPS);
+  return runWithPolicy(tool, getToolPolicy(name, remote), rawArgs, deps, remote);
 }
 
 /**
@@ -461,6 +471,7 @@ export async function runWithPolicy(
   policy: ToolPolicy,
   rawArgs: unknown,
   deps: RunDeps,
+  remote = false,
 ): Promise<ToolCallResult> {
   const name = tool.name;
   const start = Date.now();
@@ -474,7 +485,12 @@ export async function runWithPolicy(
       durationMs: Date.now() - start,
       policyDecision: policy.decision,
     });
-    return { ok: false, error: `Policy denied tool: ${name}`, policyDecision: policy.decision };
+    const why =
+      remote && tool.tier !== "read"
+        ? ". Things changes from remote clients go through eido proposals, which the owner approves. " +
+          "Nothing was changed."
+        : "";
+    return { ok: false, error: `Policy denied tool: ${name}${why}`, policyDecision: policy.decision };
   }
 
   // Validate input.
