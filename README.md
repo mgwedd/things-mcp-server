@@ -86,7 +86,7 @@ things-audit --tail 50      # decrypted view; also --tool, --outcome, --since, -
 
 ## Remote access (optional)
 
-[mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) lets Claude's web and mobile apps use Things as a custom connector, over OAuth with a passphrase you set. It runs as a gateway on the Mac (or a relay on a Linux host), and `things-mcp-server` is one agent behind it: the Mac only dials out, and `things-mcp-server` itself never opens a port. Through a gateway the tools are named `things__*`.
+[mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) lets Claude's web and mobile apps use Things as a custom connector, over OAuth with a passphrase you set. It runs as a gateway on the Mac (or a relay on a Linux host), and `things-mcp-server` is one agent behind it, next to any others: the Mac only dials out, and `things-mcp-server` itself never opens a port. Through a gateway the tools are named `things__*`.
 
 Setup for the Things agent is in [docs/remote-access.md](docs/remote-access.md).
 
@@ -118,7 +118,7 @@ The check is that the item exists, not that Things applied the change: the URL s
 
 - The Things token is read from the Keychain, kept in memory only and cleared on exit. It is never written to disk or logged.
 - Capture tools cannot change existing items.
-- The relay (mac-mcp-relay) holds only hashes of its credentials and cannot reach your files, Keychain or Things.
+- The gateway (mac-mcp-relay) holds only a hash of this agent's token and cannot reach your files, Keychain or Things.
 
 See [SECURITY.md](SECURITY.md) for the threat model and [DECISIONS.md](DECISIONS.md) for the reasoning behind the design.
 

@@ -23,7 +23,7 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | File | Purpose |
 |---|---|
 | `README.md` | User-facing overview, setup, tool reference |
-| `docs/remote-access.md` | Relay setup, Linux host or Mac-only with Tailscale Funnel |
+| `docs/remote-access.md` | Connecting this agent to the mac-mcp-relay gateway |
 | `SECURITY.md` | Threat model, secret handling, redaction rules |
 | `DECISIONS.md` | Why we chose each major design point. **Read before refactoring.** |
 | `src/index.ts` | Process entry: stdio or relay transport, SIGHUP/SIGTERM handlers |
@@ -31,10 +31,9 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `src/relay-transport.ts` | Mac side of remote access: dials out to the mac-mcp-relay gateway and long-polls (D-015, D-021) |
 | `src/deadline.ts` | The one time budget each tool call runs under (D-021) |
 | `src/tools/verify.ts` | Checks an item exists before a write, and finds the id of a created one (D-021) |
-| `src/relay/*.ts` | Superseded by [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), kept for rollback. The old relay: OAuth server, consent page, agent hub, HTTP apps, `things-relay` CLI. Runs on Linux or on the Mac as its own user. Cross-platform, no Things code |
 | `src/scripts/relay-token.ts` | `things-relay-token` — creates the Mac's agent token in Keychain, prints only its hash |
-| `deploy/` | LaunchAgent for the Mac agent; systemd unit and Caddyfile for the old Linux relay |
-| `deploy/macos/` | `update-agent.sh` (run by mac-mcp-relay's updater) and `launchd.sh`; the rest is the old Mac-only relay (D-016), for rollback only: Dockerfile and compose file for the hardened relay container, install and uninstall scripts, LaunchAgent for things-mcp dialing `127.0.0.1`, the VM watchdog LaunchAgent (`relay-watchdog.sh`, every 60 s, D-018), `relay-status.sh`, `relay-memory.sh`, `relay-logs.sh` |
+| `deploy/` | The agent's LaunchAgent: `install-agent.sh` (`make agent-install`) and its plist |
+| `deploy/macos/` | `update-agent.sh` (run by mac-mcp-relay's updater), `launchd.sh`, and the plist template for a gateway on the same Mac |
 | `src/tools/index.ts` | Tool registry (`TOOLS`, each with a tier), `executeTool()` / `runWithPolicy()` with policy, owner confirmation and audit, `toolAdvertisement()` |
 | `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot, manage: areas, tags, status changes, deletes) |
 | `src/things-url.ts` | URL builders for `things:///` commands, percent encoding |
@@ -95,7 +94,7 @@ These are not preferences — they're load-bearing for the threat model.
 4. **Never bypass `executeTool()`.** Every tool call must pass through it to get policy + audit. New tools register in the `TOOLS` array in `src/tools/index.ts`; don't add side-channel dispatchers.
 5. **Never weaken the capture/reorganize/read tier split.** The token requirement on reorganize tools is the structural guarantee that a runaway capture flow can't escalate to mutating existing data. Destructive tools require the token too, and never default to `allow` (D-017); `src/test/tool-registry.test.ts` enforces both.
 6. **Never set the Keychain item ACL to "allow all apps"** (`-A` flag). Each Keychain item is whitelisted to a specific binary path; that's the access control. Defaults are correct.
-7. **Never use HTTP transport without bearer-token auth.** Remote access goes through the relay (D-015, D-016): the public `/mcp` endpoint requires an OAuth access token bound to the resource, and the outbound agent link requires its own Keychain-held bearer token even on loopback or Tailscale, because defense in depth. Never add an inbound listener to `things-mcp` (the process that holds the Things token, the audit key and Keychain access). The relay may run on the Mac only in the hardened container from `deploy/macos/` (non-root, read-only root, all capabilities dropped, no-new-privileges, no host mounts, ports published on `127.0.0.1` only), in a VM that shares no host folders, and only behind an ingress that ends TLS on the Mac (Tailscale Funnel), never a proxy that decrypts traffic elsewhere. Never bind the relay's agent listener to anything but a tailnet or loopback address, or the container's own interface when published on loopback only; never set the relay's trust proxy to `true`, and never import Things, AppleScript, Keychain or audit code into `src/relay/`.
+7. **Never use HTTP transport without bearer-token auth.** Remote access goes through the [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) gateway (D-023): the outbound agent link requires its own Keychain-held bearer token even on loopback or Tailscale, because defense in depth, and it uses plain http only to a loopback or tailnet address. Never add an inbound listener to `things-mcp` (the process that holds the Things token, the audit key and Keychain access). The public endpoint, OAuth and the relay's own hardening belong to that repo; no relay code lives here.
 
 ## What to ALWAYS do
 
@@ -114,9 +113,9 @@ These are not preferences — they're load-bearing for the threat model.
 - Smoke-test the local flow (in progress)
 - Add four borrowed read tools from hald/things-mcp (trash list, recent items, search_advanced, get_project structure) — design in DECISIONS.md
 - Add contract tests for every tool (schema validation + registry consistency)
-- Remote access: built as the relay plus outbound Mac transport (D-015), on Linux or in a container on the Mac behind Funnel (D-016); needs deployment and a smoke test from Claude
+- Remote access: this server is an agent behind the mac-mcp-relay gateway (D-023)
 
-**Phase 2 (future):** run the MCP on a dedicated always-on Mac, reached remotely through the relay.
+**Phase 2 (future):** run the MCP on a dedicated always-on Mac, reached remotely through the gateway.
 
 **Phase 3 (further future):** a broker in front of several MCP servers, with a content gate that routes message bodies to a local model and only metadata to Claude. This MCP would be one surface. Threat model is the unifying primitive.
 
@@ -127,7 +126,7 @@ These are not preferences — they're load-bearing for the threat model.
 - Zod for input validation, Zod's `z.toJSONSchema` for MCP advertisement
 - `node:test` via `tsx --test` for unit tests
 - No native deps beyond `better-sqlite3` (with prebuilts for Node 22 on macOS arm64/x64). **Do not add `better-sqlite3-multiple-ciphers` or other SQLCipher wrappers** — we tried, the prebuilds lag and node-gyp build-from-source is fragile. Field-level AES-256-GCM is the working answer.
-- Apple-only, except `src/relay/`. AppleScript, macOS Keychain, `osascript`. The relay (D-015, D-016) runs on Linux or in a container on the Mac, and must stay free of Things, Keychain and audit imports.
+- Apple-only. AppleScript, macOS Keychain, `osascript`.
 
 ## When stuck
 

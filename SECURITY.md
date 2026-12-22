@@ -109,63 +109,30 @@ Redaction rules:
 
 The recipient-equivalent for Things is the destination list/area/heading and the tags. These are kept literal because they are the verification surface for review.
 
-## Remote access (relay, D-015)
-
-The relay now in use is [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), whose `SECURITY.md` covers it. What follows describes the relay still in this repo for rollback; what it says about the Mac agent holds for both.
+## Remote access (agent behind mac-mcp-relay)
 
 Remote access is optional and off unless `THINGS_MCP_RELAY_URL` is set on the Mac.
 
-**Shape.** Claude reaches a public HTTPS relay on a Linux host, or in a container on the Mac itself (see the Mac-only variant below). `things-mcp` on the Mac dials out to the relay's agent listener (over Tailscale, or loopback when both run on the Mac) and long-polls for work. `things-mcp` never accepts an inbound connection.
+**Shape.** Claude reaches the [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay) gateway (or a relay on a Linux host). `things-mcp` on the Mac is one agent behind it: it dials out to the gateway's agent port (over loopback or Tailscale) and long-polls for work. It never accepts an inbound connection. The gateway's OAuth, consent, TLS and container hardening, and what they do not protect against, are in that repo's `SECURITY.md`.
 
 | Asset | Where it lives | Who can use it |
 |---|---|---|
-| Things URL token, audit key | Mac Keychain (unchanged) | `things-mcp` on the Mac only |
-| Agent token | Mac Keychain (`relay-agent-token`); the relay holds only SHA-256 | Mac to relay, over the tailnet |
-| Owner passphrase | Your head or password manager; the relay holds only a scrypt hash | Consent page |
-| OAuth access tokens | Relay memory, as SHA-256; 1 hour | Claude's connector |
-| OAuth refresh tokens, registered clients | Relay state file (0600), tokens as SHA-256; 30 days, rotated | Claude's connector |
+| Things URL token, audit key | Mac Keychain | `things-mcp` on the Mac only |
+| Agent token | Mac Keychain (`relay-agent-token`); the gateway holds only SHA-256 | Agent to gateway, over loopback or the tailnet |
 
-**What the Mac enforces for remote clients (D-022).** Everything that arrives over the relay is read-only by default. Only the read tools are listed, and any other call (writes, deletes, and `show` and `search`, which open windows) is refused in `things-mcp` before arguments are parsed or anything runs; the refusal is audited. The check is in the Mac process and depends on the transport, not on anything the relay or client sends. Remote changes to Things go through eido proposals, which the owner approves. Only the owner can loosen this, per tool, under `remote:` in `policy.yaml`. Reads still send your Things content, including notes, to the remote client. Local stdio clients keep the normal policy.
+**What the Mac enforces for remote clients (D-022).** Everything that arrives over the relay link is read-only by default. Only the read tools are listed, and any other call (writes, deletes, and `show` and `search`, which open windows) is refused in `things-mcp` before arguments are parsed or anything runs; the refusal is audited. The check is in the Mac process and depends on the transport, not on anything the gateway or client sends. Remote changes to Things go through eido proposals, which the owner approves. Only the owner can loosen this, per tool, under `remote:` in `policy.yaml`. Reads still send your Things content, including notes, to the remote client. Local stdio clients keep the normal policy.
 
-**What the relay enforces.**
-- Dynamic client registration only for allowlisted redirect URIs. The default is Claude's two callbacks.
-- PKCE (S256), single-use 60-second codes, `iss` in the redirect, and tokens bound to `https://<relay>/mcp` (RFC 8707).
-- Consent requires the owner passphrase. Five wrong attempts lock consent for 15 minutes. The page has no script, cannot be framed and sends no referrer.
-- Refresh-token rotation with reuse detection. Presenting an old token revokes the whole grant, as does reusing a code.
-- A Host header allowlist, SDK rate limits on the OAuth endpoints, and a 1 MB body limit on `/mcp`.
-- The agent listener refuses wildcard binds and requires the agent token, compared in constant time.
-- No message content is logged. Only events and status codes are logged.
+**The agent link.** `things-mcp` accepts `https` anywhere and plain `http` only to loopback or a tailnet address, refuses credentials, queries and fragments in the URL, and sends the token only in a header. It logs no message contents. A result over the gateway's 4 MiB limit is replaced with a short error.
 
 **What it does not protect against.**
-- *A compromised relay host.* It sees tool arguments and results in memory, and while the Mac is connected it can call any tool the Mac's remote policy allows: by default the read tools only, so it can read your Things data but not change it. It cannot read the Things token, the audit key or anything else in the Keychain. Mitigations: leave the `remote:` section at read-only, keep the relay patched, and rotate the agent token (`things-relay-token`) if you suspect it.
-- *A stolen passphrase plus a Claude account.* Whoever has both can connect. Use a long, unique passphrase.
-- *Consent lockout as a nuisance.* The lockout is global, so someone who registers a client and guesses wrong five times can block consent for 15 minutes. This blocks new sign-ins only; existing connections keep working.
-- *The relay's TLS edge.* Caddy and the ACME CA are trusted.
+- *A compromised gateway or relay host.* It sees tool arguments and results in memory, and while the Mac is connected it can call any tool the Mac's remote policy allows: by default the read tools only, so it can read your Things data but not change it. It cannot read the Things token, the audit key or anything else in the Keychain. Mitigations: leave the `remote:` section at read-only, keep the gateway patched, and rotate the agent token (`things-relay-token`) if you suspect it.
 - *Approval UI.* Claude's connector permission prompts replace Cowork's. Audit rows are still written on the Mac for every call.
-
-### Mac-only variant (D-016)
-
-The same relay can run on the Mac itself, in a container, behind Tailscale Funnel, with no Linux host. Everything above still applies, with these differences.
-
-- **Separation is by container and VM, not by host.** The container runs inside a Colima VM used only for the relay, with none of the Mac's folders shared into it (Colima shares your home folder, writable, unless told otherwise; the installer turns that off). The relay runs as a non-root user with a read-only root filesystem, every capability dropped, `no-new-privileges`, memory, CPU and process limits, and no folder from the Mac. It cannot read your files, your Keychain or Things. `things-mcp` still runs as you and still opens no listener.
-- **Only relay state persists**, on two named volumes: clients and refresh-token hashes, and the credential hashes, which the relay mounts read-only.
-- **TLS ends on the Mac.** Funnel's relay servers carry the encrypted stream; `tailscaled` on the Mac decrypts it and hands it to `127.0.0.1:27481`, which the runtime forwards into the container. Tailscale and Funnel are trusted in place of Caddy and the ACME CA. No other company sees plaintext. Cloudflare Tunnel was rejected because Cloudflare would.
-- **Forwarded headers.** `tailscaled` keeps the public `Host` and sets `X-Forwarded-For` itself, replacing anything the client sent. The container trusts exactly one proxy hop, so per-client rate limits and the allowlist key on the real client address, and a client cannot prepend a fake one.
-- **Client allowlist.** By default only Anthropic's published outbound ranges reach registration, token, revocation, metadata and `/mcp`. Refusals are logged with the address. `/authorize` and `/consent` stay open to any address, because your browser loads them; the passphrase, its lockout and the rate limits guard them. `--no-ip-allowlist` turns it off.
-- **The ports are on `127.0.0.1` only.** Nothing on your network can reach them. Any local process can connect, so the agent token keeps them off the agent link, as on the tailnet.
-- **Files.** The relay refuses to start if a credential file is readable by every user or writable by others, or if the state directory is readable by every user.
-
-**What it does not protect against, beyond the Linux case.**
-- *A relay compromise is local.* It lands in the container on the Mac that holds your data. It cannot see your files or Keychain, but a container or VM escape bug would be one step from there. If that worries you, the Linux relay (D-015) keeps the public listener off the Mac.
-- *Local processes and forwarded headers.* A process on the Mac that talks to `127.0.0.1:27481` directly can set its own `X-Forwarded-For` and so pass the allowlist. It still needs the passphrase or a token for anything that matters.
-- *The allowlist is shared.* Anthropic's ranges carry every Anthropic customer's connector calls. Someone who adds your URL as a connector in their own Claude account gets past the allowlist and can still trigger the consent lockout. They still cannot connect without your passphrase.
-- *A public hostname.* The Funnel name (`<mac>.<tailnet>.ts.net`) is public while Funnel is on. Turn it off with `tailscale funnel --https=443 off` when you do not need remote access. Your tailnet's machine names also appear in a public certificate log once HTTPS is on.
 
 ## Out of scope
 
 - **Physical access to an unlocked Mac.** If someone has your unlocked Mac, they have your Things data regardless.
 - **Apple software supply chain.** TCC, Keychain, codesign all trusted.
-- **Network adversary.** The URL scheme is loopback-only (`open` on the local machine). In stdio mode the server makes no network calls; in relay mode it makes outbound calls to the relay only (see "Remote access").
+- **Network adversary.** The URL scheme is loopback-only (`open` on the local machine). In stdio mode the server makes no network calls; in relay mode it makes outbound calls to the gateway only (see "Remote access").
 - **Things 3 itself.** Trusted.
 - **The MCP client (Cowork / Claude Desktop).** Trusted to relay tool calls faithfully and to gate destructive operations via its approval UI.
 

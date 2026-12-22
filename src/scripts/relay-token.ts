@@ -1,27 +1,26 @@
 #!/usr/bin/env node
 /**
  * things-relay-token: create (or rotate) the token the Mac uses to reach the
- * relay's agent listener.
+ * mac-mcp-relay gateway's agent port.
  *
  * The token is generated here, stored in the macOS Keychain (service
  * "com.thingsmcp", account "relay-agent-token") and never printed. Only its
- * SHA-256 goes to stdout, for the relay's `agent-token-hash` credential file.
- * Running it again rotates the token; update the relay's hash afterwards.
+ * SHA-256 goes to stdout, for the gateway's `--agent-token-hash` install option.
+ * Running it again rotates the token; give the gateway the new hash afterwards.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { KNOWN_ACCOUNTS, setSecret } from "../keychain.js";
-import { sha256Hex } from "../relay/crypto.js";
 
 async function main(): Promise<void> {
   const token = randomBytes(32).toString("base64url");
   await setSecret(KNOWN_ACCOUNTS.relayToken, token);
   process.stderr.write(
     "Stored a new relay agent token in Keychain (com.thingsmcp / relay-agent-token).\n" +
-      "Put this SHA-256 in the relay's agent-token-hash credential, then restart both sides:\n",
+      "Give this SHA-256 to the gateway (--agent-token-hash), then restart both sides:\n",
   );
-  process.stdout.write(`${sha256Hex(token)}\n`);
+  process.stdout.write(`${createHash("sha256").update(token, "utf8").digest("hex")}\n`);
 }
 
 main().catch((err: unknown) => {

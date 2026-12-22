@@ -4,8 +4,8 @@
  *
  * Transports:
  *   - stdio (default; for Cowork / Claude Desktop registration)
- *   - relay (when THINGS_MCP_RELAY_URL is set): dial out to a things-relay
- *     agent listener and serve remote MCP clients through it. The Mac opens
+ *   - relay (when THINGS_MCP_RELAY_URL is set): dial out to a mac-mcp-relay
+ *     gateway and serve remote MCP clients through it. The Mac opens
  *     no inbound port. See DECISIONS.md D-015. Remote clients are read-only
  *     by default (D-022).
  *
