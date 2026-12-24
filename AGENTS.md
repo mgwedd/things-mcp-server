@@ -46,7 +46,8 @@ npm run dev                    # tsx watch
 1. Use the shared `AS_HELPERS` block in `src/applescript.ts`. Don't redefine `safeStr`, `isoDate`, `isoDateTime`, or `todoRow`.
 2. TSV output uses `\t` between fields and `␞` (RECORD SEPARATOR) between rows.
 3. If your query returns notes (or any free-text field that can contain tabs/newlines), use the `␃NOTES_BEGIN␃...␄NOTES_END␄` sentinel pattern — see `getProjectDetail` for the reference implementation.
-4. Always wrap the AppleScript lookup in `try`/`on error return ""` so a missing item returns empty rather than throwing.
+4. Never loop over `to dos of list ...` directly. Put the list in a variable and loop by index (see `pageLoop`): otherwise Things works out the list again for every property of every row (D-024). Run reads with `runRead`, which makes them take turns.
+5. Always wrap the AppleScript lookup in `try`/`on error return ""` so a missing item returns empty rather than throwing.
 
 ## Style
 
@@ -60,5 +61,5 @@ npm run dev                    # tsx watch
 
 - **Tool not appearing in `/mcp` after `npm run build`.** Restart Cowork / Claude Desktop. MCP server registration loads on client startup.
 - **`security: SecKeychainSearchCopyNext` errors.** The Keychain item doesn't exist for this account. See the error message — it prints the exact command to seed.
-- **AppleScript hangs or times out.** Things3 isn't running, or macOS Automation permission was denied. Check System Settings → Privacy & Security → Automation.
+- **AppleScript hangs or times out.** Things3 isn't running or is busy, macOS Automation permission was denied (check System Settings → Privacy & Security → Automation), or a script asks Things for too much, one property at a time (D-024).
 - **Audit log empty after several tool calls.** Init probably failed. Check stderr for "audit log write failed" — usually a Keychain access issue.

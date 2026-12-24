@@ -6,6 +6,32 @@ Newest at the top. Each entry: **context** (what we were facing), **decision** (
 
 ---
 
+## D-024 — A list is read in one go, and reads take turns
+
+**Context.** `list_todos` for Today ran past the 45 s script limit on a busy Mac. The script looped `repeat with t in (to dos of list "Today")`. AppleScript does not read the list first: `t` stays "item 5 of to dos of list ...", so each of the eleven properties of each row is its own Apple event, and each makes Things work out the list again. A page of 100 is about 1,100 events, and a list that changed meanwhile could mix two to-dos in one row. Nothing kept two reads apart either, so parallel calls slowed each other until all of them ran out.
+
+**Decision.**
+
+- `list_todos` for a built-in list or a project asks for `properties of to dos ...`: one event for the page, and each record holds one to-do, so its fields always belong together. A list longer than the page asks only for that range. Area and project names, and the order of several tags, still cost an event each, for the to-dos that have them.
+- If that script fails (a compile error, a record without an expected field, a count that does not match), the item-by-item script runs in the same call, and the log says so with the error number only. It does not run after a timeout, or when Things cannot be reached.
+- Every script that walks a list first puts the list in a variable, so it is worked out once and each row is a to-do by id. Areas and tags stay item by item, because their projects have to be left out.
+- Reads take turns in the process, and waiting counts against the call's 50 s. The checks around a write do not queue.
+- A read that runs out of time says that nothing was read, that Things is probably busy, and what to try. Nothing retries it.
+
+**Alternatives.**
+
+- *One bulk read per property (`name of to dos of list ...`).* Needs matching nine lists by position, and Things leaves out the to-dos without a project from `name of project of to dos ...`.
+- *Only the list in a variable.* Still eleven events per row; it is the fallback.
+- *A longer time limit.* The relay gives up at 60 s.
+
+**Consequences.**
+
+- Pro: a page of 100 to-dos takes from 2 to about 300 events instead of about 1,100, and Things works out the list twice.
+- Con: a long read delays the reads behind it.
+- Con: written without a Mac. That `properties` returns one record per to-do comes from another project's measurements ([che-things-mcp #6](https://github.com/PsychQuant/che-things-mcp/issues/6)); the range form and the area and project fields of the record are not confirmed, and are what the fallback is for. `THINGS_LIVE=1 npm test` on a Mac with Things open compares both ways of reading, without changing anything.
+
+---
+
 ## D-023 — This repo is an agent behind mac-mcp-relay, not a relay
 
 **Context.** The relay written here (D-015, D-016, D-018) moved to [mac-mcp-relay](https://github.com/mgwedd/mac-mcp-relay), which became a gateway in front of several agents (its D-019 and D-020). The copy left in this repo was kept for rollback only.

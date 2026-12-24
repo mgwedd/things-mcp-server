@@ -11,12 +11,26 @@
 
 import { spawn } from "node:child_process";
 
-import { markWrite, stepTimeout } from "./deadline.js";
+import { DeadlineError, markWrite, oneAtATime, stepTimeout } from "./deadline.js";
+import { READ_TIMEOUT_ADVICE } from "./errors.js";
+import { logLine } from "./log.js";
 
 export class AppleScriptError extends Error {
   constructor(message: string, public readonly stderr: string) {
     super(message);
     this.name = "AppleScriptError";
+  }
+}
+
+/** The script was still running at its time limit, and was killed. */
+export class AppleScriptTimeoutError extends AppleScriptError {
+  constructor(readonly seconds: number, stderr: string) {
+    super(
+      `osascript did not finish within ${seconds} s; Things may be busy or waiting on a ` +
+        "permission prompt (System Settings > Privacy & Security > Automation)",
+      stderr,
+    );
+    this.name = "AppleScriptTimeoutError";
   }
 }
 
@@ -77,11 +91,7 @@ export async function runScript(script: string, opts: RunScriptOptions = {}): Pr
     proc.on("close", (code) => {
       clearTimeout(timer);
       if (timedOut) {
-        reject(new AppleScriptError(
-          `osascript did not finish within ${Math.ceil(timeoutMs / 1000)} s; Things may be busy or waiting on a ` +
-            "permission prompt (System Settings > Privacy & Security > Automation)",
-          stderr,
-        ));
+        reject(new AppleScriptTimeoutError(Math.ceil(timeoutMs / 1000), stderr));
       } else if (code === 0) {
         resolve(stdout);
       } else {
@@ -90,6 +100,34 @@ export async function runScript(script: string, opts: RunScriptOptions = {}): Pr
       }
     });
   });
+}
+
+/**
+ * Things answers Apple events one at a time, so two reads at once only make
+ * each other slower, until both run out of time. Reads that walk a list or
+ * the whole library take turns instead; waiting counts against the call's
+ * budget. The short checks around a write do not queue: they must not wait
+ * behind a long read.
+ */
+const takeReadTurn = oneAtATime();
+
+/** Run a read-only script in its turn. */
+export async function runRead(script: string, opts: Omit<RunScriptOptions, "write"> = {}): Promise<string> {
+  let release: () => void;
+  try {
+    release = await takeReadTurn();
+  } catch (err) {
+    if (!(err instanceof DeadlineError)) throw err;
+    throw new Error(`Things was still busy with an earlier read, so this one never started. ${READ_TIMEOUT_ADVICE}`);
+  }
+  try {
+    return await runScript(script, opts);
+  } catch (err) {
+    if (!(err instanceof AppleScriptTimeoutError)) throw err;
+    throw new Error(`Things did not answer within ${err.seconds} s. ${READ_TIMEOUT_ADVICE}`);
+  } finally {
+    release();
+  }
 }
 
 // ----------------------- shared serialization ------------------------------
@@ -275,31 +313,147 @@ export const RAISE_UNLESS_MISSING = `on error errText number errNum
     if errNum is in {-1743, -600, -609, -1712} then error errText number errNum`;
 
 /**
- * Serializes the to-dos of `theItems` that fall in the page, counting all of
+ * Serializes the to-dos of `items` that fall in the page, counting all of
  * them in `total`. Used inside a Things block.
+ *
+ * The list goes into a variable first, and that matters. Looping over
+ * `to dos of list ...` directly leaves `t` as "item 5 of to dos of list ...",
+ * so Things works out the whole list again for each of the eleven properties
+ * of each row, and a list that changes meanwhile puts the fields of two
+ * to-dos in one row. This way the list is read once, and `t` is a to-do by id.
  */
 function pageLoop(items: string, page: Page, skipProjects: boolean): string {
   const first = Math.floor(page.offset);
   const last = first + Math.floor(page.limit);
   const body = `if total is greater than or equal to ${first} and total is less than ${last} then set end of rows to my todoRow(t)
       set total to total + 1`;
-  return `repeat with t in (${items})
-      ${skipProjects ? `if class of t is not project then\n      ${body}\n      end if` : body}
-    end repeat`;
+  return `set theTodos to ${items}
+  repeat with i from 1 to count of theTodos
+    set t to item i of theTodos
+    ${skipProjects ? `if class of t is not project then\n      ${body}\n    end if` : body}
+  end repeat`;
 }
 
 const PAGE_RESULT = `set AppleScript's text item delimiters to "${ROW_SEP}"
   return (total as string) & "${ROW_SEP}" & (rows as string)`;
 
 /**
+ * Turns one `properties` record into the same row as todoRow. Kept out of
+ * AS_HELPERS so that nothing in it can break the script that reads item by
+ * item, which is what runs when this one fails.
+ *
+ * The record holds the area and the project as references, so their names cost
+ * one more event each, for the to-dos that have them. Things can list the tags
+ * of a record in another order than `tag names`, so several are asked for by id.
+ */
+const BULK_HELPERS = `
+using terms from application "Things3"
+
+on nameOf(x)
+  if x is missing value then return ""
+  try
+    return my clean(name of x)
+  end try
+  return ""
+end nameOf
+
+on recordRow(r)
+  set theId to (id of r) as string
+  set theTags to my clean(tag names of r)
+  if theTags contains "," then
+    try
+      tell application "Things3" to set orderedTags to tag names of to do id theId
+      set theTags to my clean(orderedTags)
+    end try
+  end if
+  set theArea to area of r
+  set theProject to project of r
+  return theId & "${TSV_SEP}" & ¬
+    my clean(name of r) & "${TSV_SEP}" & ¬
+    ((status of r) as string) & "${TSV_SEP}" & ¬
+    my clean(notes of r) & "${TSV_SEP}" & ¬
+    theTags & "${TSV_SEP}" & ¬
+    my nameOf(theArea) & "${TSV_SEP}" & ¬
+    my nameOf(theProject) & "${TSV_SEP}" & ¬
+    my isoDate(due date of r) & "${TSV_SEP}" & ¬
+    my isoDateTime(activation date of r) & "${TSV_SEP}" & ¬
+    my isoDate(modification date of r) & "${TSV_SEP}" & ¬
+    my isoDate(creation date of r)
+end recordRow
+
+end using terms from
+`;
+
+/**
+ * Serializes the same page as pageLoop, with one event for all the to-dos in
+ * it. Each record holds every field of one to-do, so fields cannot come from
+ * two of them. A count that does not match (the list changed in between, or
+ * Things left an item out) is an error, and the caller reads item by item.
+ */
+function bulkPage(items: string, page: Page): string {
+  const first = Math.floor(page.offset);
+  const last = first + Math.floor(page.limit);
+  const whole = `set theProps to properties of ${items}`;
+  const window = `set theProps to properties of (to dos ${first + 1} thru lastWanted${items.slice("to dos".length)})`;
+  return `set total to count of ${items}
+  set lastWanted to ${last}
+  if total is less than lastWanted then set lastWanted to total
+  if lastWanted is greater than ${first} then
+    ${first === 0 ? `if lastWanted is total then
+      ${whole}
+    else
+      ${window}
+    end if` : window}
+    if (count of theProps) is not (lastWanted - ${first}) then error "the list changed while it was read" number 1001
+    repeat with i from 1 to count of theProps
+      set r to item i of theProps
+      set end of rows to my recordRow(r)
+    end repeat
+  end if`;
+}
+
+/** Not worth a second script: no permission, Things not running or not answering. */
+const UNREACHABLE = ["(-1743)", "(-600)", "(-609)", "(-1712)"];
+
+/**
+ * Run the bulk script, and if Things or AppleScript refuses it, the one that
+ * reads item by item. A timeout is not retried: Things is busy, and the slower
+ * script would be too late as well.
+ */
+async function readPage(bulk: string, itemByItem: string): Promise<string> {
+  try {
+    return await runRead(bulk);
+  } catch (err) {
+    if (!(err instanceof AppleScriptError)) throw err; // a timeout, or osascript did not start
+    if (UNREACHABLE.some((code) => err.stderr.includes(code))) throw err;
+    // The number only: the message can quote a to-do.
+    const code = /\((-?\d+)\)\s*$/.exec(summarizeStderr(err.stderr, Infinity))?.[1] ?? "no number";
+    logLine(`things-mcp: reading a list in one go failed (${code}); reading it item by item`);
+    return runRead(itemByItem);
+  }
+}
+
+/**
  * Returns to-dos from a built-in list ("Inbox", "Today", "Anytime",
  * "Upcoming", "Someday", "Logbook", "Tomorrow").
  */
 export async function getTodos(listName: string, page: Page = DEFAULT_PAGE): Promise<TodoPage> {
-  return parseTodoPage(await runScript(todoListScript(listName, page)), `list ${listName}`);
+  const raw = await readPage(todoListBulkScript(listName, page), todoListScript(listName, page));
+  return parseTodoPage(raw, `list ${listName}`);
 }
 
-/** The script behind getTodos, exported so tests can check how it is built. */
+/** The script getTodos tries first. */
+export function todoListBulkScript(listName: string, page: Page = DEFAULT_PAGE): string {
+  return `${AS_HELPERS}${BULK_HELPERS}
+tell application "Things3"
+  set rows to {}
+  ${bulkPage(`to dos of list "${escapeAppleScript(listName)}"`, page)}
+  ${PAGE_RESULT}
+end tell
+`;
+}
+
+/** The script getTodos falls back to: one event per property per to-do. */
 export function todoListScript(listName: string, page: Page = DEFAULT_PAGE): string {
   return `${AS_HELPERS}
 tell application "Things3"
@@ -319,14 +473,19 @@ export async function getTodosForProject(
   identifier: { id: string } | { name: string },
   page: Page = DEFAULT_PAGE,
 ): Promise<TodoPage> {
-  return parseTodoPage(await runScript(projectTodosScript(identifier, page)), describeRef("Project", identifier));
+  const raw = await readPage(projectTodosScript(identifier, page, true), projectTodosScript(identifier, page));
+  return parseTodoPage(raw, describeRef("Project", identifier));
 }
 
-export function projectTodosScript(identifier: { id: string } | { name: string }, page: Page = DEFAULT_PAGE): string {
+export function projectTodosScript(
+  identifier: { id: string } | { name: string },
+  page: Page = DEFAULT_PAGE,
+  bulk = false,
+): string {
   const lookup = "id" in identifier
     ? `project id "${escapeAppleScript(identifier.id)}"`
     : `first project whose name is "${escapeAppleScript(identifier.name)}"`;
-  return `${AS_HELPERS}
+  return `${AS_HELPERS}${bulk ? BULK_HELPERS : ""}
 tell application "Things3"
   try
     set p to ${lookup}
@@ -336,7 +495,7 @@ tell application "Things3"
   end try
   set rows to {}
   set total to 0
-  ${pageLoop("to dos of p", page, false)}
+  ${bulk ? bulkPage("to dos of p", page) : pageLoop("to dos of p", page, false)}
   ${PAGE_RESULT}
 end tell
 `;
@@ -355,7 +514,7 @@ export async function getTodosForArea(
   identifier: { id: string } | { name: string },
   page: Page = DEFAULT_PAGE,
 ): Promise<TodoPage> {
-  return parseTodoPage(await runScript(areaTodosScript(identifier, page)), describeRef("Area", identifier));
+  return parseTodoPage(await runRead(areaTodosScript(identifier, page)), describeRef("Area", identifier));
 }
 
 export function areaTodosScript(identifier: { id: string } | { name: string }, page: Page = DEFAULT_PAGE): string {
@@ -383,7 +542,7 @@ end tell
 
 /** Returns the to-dos that carry a tag, from every list, without projects. */
 export async function getTodosForTag(name: string, page: Page = DEFAULT_PAGE): Promise<TodoPage> {
-  return parseTodoPage(await runScript(tagTodosScript(name, page)), describeRef("Tag", { name }));
+  return parseTodoPage(await runRead(tagTodosScript(name, page)), describeRef("Tag", { name }));
 }
 
 export function tagTodosScript(name: string, page: Page = DEFAULT_PAGE): string {
@@ -511,7 +670,7 @@ export interface TodoDetail extends TodoSummary {
  * to-do has that id, or the id is a project's (use getProjectDetail).
  */
 export async function getTodoDetail(id: string): Promise<TodoDetail | null> {
-  return parseTodoDetail(await runScript(todoDetailScript(id)));
+  return parseTodoDetail(await runRead(todoDetailScript(id)));
 }
 
 export function todoDetailScript(id: string): string {
@@ -593,10 +752,10 @@ export function parseTodoDetail(raw: string): TodoDetail | null {
  * on `due date`: Things evaluates that comparison on every to-do, and one with
  * no deadline fails it with "Can't make missing value into type date" (-1700).
  * Things' AppleScript reference documents no `whose` clauses, only iterating a
- * list's `to dos`, so the script walks each list and skips a to-do whose
- * deadline is unset or unreadable. `current date` runs outside the Things
- * block. Upcoming and Someday hold to-dos that Anytime leaves out; a to-do in
- * more than one list is listed once.
+ * list's `to dos`, so the script reads each list once (see pageLoop on why),
+ * walks it and skips a to-do whose deadline is unset or unreadable.
+ * `current date` runs outside the Things block. Upcoming and Someday hold
+ * to-dos that Anytime leaves out; a to-do in more than one list is listed once.
  */
 export function deadlineWindowScript(daysAhead: number): string {
   return `${AS_HELPERS}
@@ -605,7 +764,9 @@ set seen to {}
 set rows to {}
 tell application "Things3"
   repeat with listRef in {"Inbox", "Anytime", "Upcoming", "Someday"}
-    repeat with t in to dos of list (listRef as string)
+    set theTodos to to dos of list (listRef as string)
+    repeat with i from 1 to count of theTodos
+      set t to item i of theTodos
       set d to missing value
       try
         set d to due date of t
@@ -635,7 +796,7 @@ export async function getTodosByDeadlineWindow(daysAhead: number): Promise<TodoS
   if (!Number.isFinite(daysAhead) || daysAhead < 0) {
     throw new Error(`daysAhead must be a non-negative number, got ${daysAhead}`);
   }
-  const raw = await runScript(deadlineWindowScript(daysAhead));
+  const raw = await runRead(deadlineWindowScript(daysAhead));
   const todos = parseTodoTsv(raw);
   // Sort ascending by dueDate (lexicographic works for yyyy-mm-dd).
   return todos.sort((a, b) => (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999"));
@@ -650,7 +811,7 @@ export const OPEN_LISTS = ["Inbox", "Today", "Upcoming", "Anytime", "Someday"] a
  * script, so only the matches are serialized. Stops at `max`.
  */
 export async function searchTodos(query: string, max: number = 50): Promise<TodoSummary[]> {
-  return parseTodoTsv(await runScript(searchTodosScript(query, max)));
+  return parseTodoTsv(await runRead(searchTodosScript(query, max)));
 }
 
 export function searchTodosScript(query: string, max: number): string {
@@ -660,7 +821,9 @@ tell application "Things3"
   set seen to {}
   set rows to {}
   repeat with listRef in {${OPEN_LISTS.map((l) => `"${l}"`).join(", ")}}
-    repeat with t in to dos of list (listRef as string)
+    set theTodos to to dos of list (listRef as string)
+    repeat with i from 1 to count of theTodos
+      set t to item i of theTodos
       if (count of rows) is greater than or equal to ${Math.floor(max)} then exit repeat
       if ((name of t) contains q) or ((notes of t) contains q) then
         set tid to id of t as string
@@ -690,7 +853,7 @@ tell application "Things3"
   return names as string
 end tell
 `;
-  const raw = (await runScript(script)).trim();
+  const raw = (await runRead(script)).trim();
   if (!raw) return [];
   return raw.split(ROW_SEP).map((s) => s.trim()).filter(Boolean);
 }
@@ -706,7 +869,7 @@ tell application "Things3"
   return rows as string
 end tell
 `;
-  const raw = (await runScript(script)).trim();
+  const raw = (await runRead(script)).trim();
   if (!raw) return [];
   return raw.split(ROW_SEP).map((row) => {
     const [id, name] = row.split(TSV_SEP);
@@ -748,7 +911,7 @@ tell application "Things3"
   return rows as string
 end tell
 `;
-  const raw = (await runScript(script)).trim();
+  const raw = (await runRead(script)).trim();
   if (!raw) return [];
   const all: ProjectInfo[] = raw.split(ROW_SEP).map((row) => {
     const cells = row.split(TSV_SEP);
@@ -819,7 +982,7 @@ tell application "Things3"
   return meta & "${NOTES_BEGIN}" & theNotes & "${NOTES_END}"
 end tell
 `;
-  const raw = (await runScript(script)).trim();
+  const raw = (await runRead(script)).trim();
   if (!raw) return null;
 
   // Split meta from notes via sentinel.
@@ -859,7 +1022,7 @@ tell application "Things3"
   return names as string
 end tell
 `;
-  const raw = (await runScript(script)).trim();
+  const raw = (await runRead(script)).trim();
   if (!raw) return [];
   return raw.split(ROW_SEP).map((s) => s.trim()).filter(Boolean);
 }

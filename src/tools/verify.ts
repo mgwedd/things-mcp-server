@@ -5,7 +5,7 @@
  */
 
 import { getIdsByTitle, getItemRefs, type ItemRef, type WritableKind } from "../applescript.js";
-import { stepTimeout, withinDeadline } from "../deadline.js";
+import { oneAtATime, stepTimeout } from "../deadline.js";
 
 const WORDS: Record<WritableKind, string> = { "to do": "to-do", project: "project" };
 
@@ -33,29 +33,12 @@ export async function requireItem(id: string, kind: WritableKind): Promise<ItemR
   return ref!;
 }
 
-/** Resolves when the last create queued so far has finished. */
-let lastCreate: Promise<void> = Promise.resolve();
-
 /**
  * Creates run one at a time in this process: a second one in flight with the
- * same title would look new to the first. Returns the release. Waiting counts
- * against the call's budget, and giving up leaves nothing sent.
+ * same title would look new to the first. Giving up the wait leaves nothing
+ * sent.
  */
-async function lockCreates(): Promise<() => void> {
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const ahead = lastCreate;
-  lastCreate = ahead.then(() => held);
-  try {
-    await withinDeadline(ahead);
-  } catch (err) {
-    release();
-    throw err;
-  }
-  return release;
-}
+const lockCreates = oneAtATime();
 
 export interface Titled {
   kind: WritableKind;
