@@ -68,6 +68,30 @@ export function withinDeadline<T>(promise: Promise<T>): Promise<T> {
   return calls.getStore()?.run(() => promise) ?? promise;
 }
 
+/**
+ * A queue of one: each caller waits for the turns taken before it, then holds
+ * its own until it calls the release it was given. Waiting counts against the
+ * current call's budget; giving up passes the turn on.
+ */
+export function oneAtATime(): () => Promise<() => void> {
+  let last: Promise<void> = Promise.resolve();
+  return async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ahead = last;
+    last = ahead.then(() => held);
+    try {
+      await withinDeadline(ahead);
+    } catch (err) {
+      release();
+      throw err;
+    }
+    return release;
+  };
+}
+
 export function markUrlSent(): void {
   const call = calls.getStore();
   if (call) call.urlSent = true;

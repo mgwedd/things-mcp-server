@@ -37,7 +37,7 @@ Every tool call passes through `executeTool()` in `src/tools/index.ts` which app
 | `src/tools/index.ts` | Tool registry (`TOOLS`, each with a tier), `executeTool()` / `runWithPolicy()` with policy, owner confirmation and audit, `toolAdvertisement()` |
 | `src/tools/*.ts` | One file per tool group (add, update, find, bulk, show, snapshot, manage: areas, tags, status changes, deletes) |
 | `src/things-url.ts` | URL builders for `things:///` commands, percent encoding |
-| `src/applescript.ts` | AppleScript bridge for reads; shared `AS_HELPERS` block + per-query scripts |
+| `src/applescript.ts` | AppleScript bridge for reads, one at a time (`runRead`, D-024); shared `AS_HELPERS` block + per-query scripts |
 | `src/applescript-write.ts` | AppleScript for what the URL scheme cannot do: deletes, empty Trash, areas, tags, log completed (D-017) |
 | `src/confirm.ts` | Owner dialog on the Mac for the `confirm` policy decision (D-017) |
 | `src/keychain.ts` | Generic Keychain accessor; two secrets: `auth-token` (user-set), `audit-key` (auto-gen) |

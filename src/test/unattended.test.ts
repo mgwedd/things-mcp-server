@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-import { AppleScriptError, AS_HELPERS, ROW_SEP, TSV_SEP, searchTodosScript, setScriptExecForTests, todoListScript } from "../applescript.js";
+import { AppleScriptError, AppleScriptTimeoutError, AS_HELPERS, ROW_SEP, TSV_SEP, searchTodosScript, setScriptExecForTests, todoListScript } from "../applescript.js";
 import {
   createTagScript,
   deleteItemsScript,
@@ -434,7 +434,8 @@ describe("list_todos", () => {
   it("asks Things for one window and says where the next starts", async () => {
     answer(["7", row("c"), row("d")].join(ROW_SEP));
     const res = await call("list_todos", { from: "logbook", limit: 2, offset: 2 });
-    assert.match(scripts[0]!, /total is greater than or equal to 2 and total is less than 4/);
+    assert.match(scripts[0]!, /to dos 3 thru lastWanted of list "Logbook"/);
+    assert.match(scripts[0]!, /set lastWanted to 4\n/);
     assert.equal(res.data!.total, 7);
     assert.equal(res.data!.nextOffset, 4);
   });
@@ -442,7 +443,7 @@ describe("list_todos", () => {
   it("reads 100 by default", async () => {
     answer("0" + ROW_SEP);
     const res = await call("list_todos", { from: "anytime" });
-    assert.match(scripts[0]!, /total is less than 100 then/);
+    assert.match(scripts[0]!, /set lastWanted to 100\n/);
     assert.equal(res.data!.nextOffset, undefined);
     assert.deepEqual(res.data!.items, []);
   });
@@ -453,6 +454,104 @@ describe("list_todos", () => {
     const res = await call("list_todos", { from: "inbox" });
     assert.equal(res.data!.count, 2);
     assert.equal(res.data!.nextOffset, 2);
+  });
+});
+
+describe("reading a list in one go", () => {
+  const failed = (stderr: string) => new AppleScriptError(`osascript exited 1: ${stderr}`, stderr);
+  const page = ["1", ["t1", "Call", "open", "", "", "", "", "", "", "", ""].join(TSV_SEP)].join(ROW_SEP);
+
+  async function withLog<T>(fn: () => Promise<T>): Promise<{ value: T; log: string }> {
+    const real = process.stderr.write;
+    let log = "";
+    process.stderr.write = ((chunk: unknown) => ((log += String(chunk)), true)) as typeof process.stderr.write;
+    try {
+      return { value: await fn(), log };
+    } finally {
+      process.stderr.write = real;
+    }
+  }
+
+  for (const args of [{ from: "today" }, { from: "project", id: "p" }]) {
+    it(`reads item by item when it fails (${args.from}), and logs only the error number`, async () => {
+      setScriptExecForTests(async (s) => {
+        scripts.push(s);
+        if (s.includes("properties of")) throw failed("9:20: execution error: Can’t make name of {Private title} (-1700)");
+        return page;
+      });
+      const { value: res, log } = await withLog(() => call("list_todos", args));
+      assert.equal(res.ok, true);
+      assert.deepEqual((res.data!.items as { id: string }[]).map((t) => t.id), ["t1"]);
+      assert.equal(scripts.length, 2);
+      assert.match(scripts[1]!, /my todoRow\(t\)/);
+      assert.match(log, /failed \(-1700\); reading it item by item/);
+      assert.doesNotMatch(log, /Private/);
+    });
+  }
+
+  for (const code of [-1743, -600, -609, -1712]) {
+    it(`does not try again when Things cannot be reached (${code})`, async () => {
+      setScriptExecForTests(async (s) => {
+        scripts.push(s);
+        throw failed(`execution error: no (${code})`);
+      });
+      const res = await call("list_todos", { from: "today" });
+      assert.equal(res.ok, false);
+      assert.equal(scripts.length, 1);
+    });
+  }
+
+  it("says what to do when Things does not answer in time, and does not try again", async () => {
+    setScriptExecForTests(async (s) => {
+      scripts.push(s);
+      throw new AppleScriptTimeoutError(45, "");
+    });
+    const res = await call("list_todos", { from: "today" });
+    assert.match(res.error!, /^Things did not answer within 45 s\. Nothing was read or changed\. .*try again in a minute/);
+    assert.equal(scripts.length, 1);
+  });
+});
+
+describe("reads take turns", () => {
+  const slowReads = (ms: number) => {
+    const seen = { running: 0, most: 0, started: 0 };
+    setScriptExecForTests(async (s) => {
+      if (/idRef/.test(s)) return fakeThings(s);
+      seen.started++;
+      seen.most = Math.max(seen.most, ++seen.running);
+      await new Promise((r) => setTimeout(r, ms));
+      seen.running--;
+      return "";
+    });
+    return seen;
+  };
+
+  it("so calls made at once do not slow each other down", async () => {
+    const seen = slowReads(5);
+    const calls = [call("list_todos", { from: "today" }), call("find_todos", { query: "x" }), call("list_tags", {}), call("snapshot", {})];
+    for (const res of await Promise.all(calls)) assert.equal(res.ok, true);
+    assert.equal(seen.most, 1);
+    assert.equal(seen.started, 6); // a snapshot is three
+  });
+
+  it("and one that never got its turn says so, without starting", async () => {
+    const seen = slowReads(80);
+    const first = call("list_tags", {});
+    const second = await call("list_todos", { from: "today" }, 20);
+    assert.match(second.error!, /Nothing was read or changed\. .*try again in a minute/);
+    await first;
+    assert.equal((await call("list_tags", {})).ok, true);
+    assert.equal(seen.started, 2);
+  });
+
+  it("but a write's check does not wait behind a read", async () => {
+    things = [{ id: "t1", kind: "to do", name: "Call" }];
+    slowReads(80);
+    let readDone = false;
+    const read = call("list_tags", {}).then(() => (readDone = true));
+    assert.equal((await call("complete_todo", { id: "t1" })).ok, true);
+    assert.equal(readDone, false);
+    await read;
   });
 });
 
@@ -551,6 +650,7 @@ describe("relay agent transport", () => {
   it("gives up on a poll that never answers", { timeout: 5_000 }, async () => {
     let calls = 0;
     let t: RelayClientTransport | undefined;
+    let guard: NodeJS.Timeout | undefined;
     await new Promise<void>((done) => {
       t = new RelayClientTransport({
         ...options,
@@ -563,8 +663,10 @@ describe("relay agent transport", () => {
         }) as typeof fetch,
       });
       void t.start();
-      setTimeout(done, 1_000).unref();
+      // Not unref'd: the poll's own timers do not keep the test process alive.
+      guard = setTimeout(done, 1_000);
     });
+    clearTimeout(guard);
     await t!.close();
     assert.ok(calls >= 2, "the hung poll was never abandoned");
   });

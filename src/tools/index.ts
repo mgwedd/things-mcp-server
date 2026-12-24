@@ -11,7 +11,7 @@ import { isNotPermitted } from "../applescript.js";
 import { logCall, type AuditRecord } from "../audit.js";
 import { dialogConfirmer, type Confirmer } from "../confirm.js";
 import { Call, DeadlineError } from "../deadline.js";
-import { NothingChangedError } from "../errors.js";
+import { NothingChangedError, READ_TIMEOUT_ADVICE } from "../errors.js";
 import { clearSnapshotCache } from "../snapshot.js";
 import { checkAndRecordRateLimit, getToolPolicy, type Decision, type ToolPolicy } from "../policy.js";
 import {
@@ -592,6 +592,8 @@ export async function runWithPolicy(
         "Read or search Things before retrying.";
     } else if (writes && err instanceof DeadlineError) {
       msg = `${msg}; nothing was changed`;
+    } else if (tool.tier === "read" && err instanceof DeadlineError) {
+      msg = `${msg}. ${READ_TIMEOUT_ADVICE}`;
     }
     deps.log({
       tool: name,
